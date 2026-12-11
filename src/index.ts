@@ -223,6 +223,33 @@ export default Plugin.define({
             if (binding.profile !== expectedProfile || (expectedPubkey !== undefined && (binding.pubkey ?? null) !== expectedPubkey))
               throw new Error("The session's Marmot profile changed. Reopen /marmot.");
           }
+          if (text.trim() === "delete") {
+            if (!expectedProfile || !expectedPubkey) throw new Error("Confirm the selected identity in /marmot delete.");
+            const client = new Marmots(expectedProfile, executable, signal);
+            await client.deleteProfile(expectedPubkey, async () => {
+              let after: string | undefined;
+              do {
+                const page = await ctx.storage.scan({ prefix: "binding:", after, limit: 100 });
+                for (const { key, value } of page.entries) {
+                  if (!value || typeof value !== "object" || !("profile" in value) || value.profile !== expectedProfile) continue;
+                  const id = key.slice("binding:".length);
+                  await bindings.clearIdentity(id, expectedProfile, expectedPubkey);
+                  await watcher.reconcile(id);
+                }
+                after = page.next;
+              } while (after);
+              do {
+                const page = await ctx.storage.scan({ prefix: "mention:", after, limit: 100 });
+                for (const { key } of page.entries) {
+                  const scope = JSON.parse(key.slice("mention:".length));
+                  if (Array.isArray(scope) && scope[1] === expectedProfile && scope[2] === expectedPubkey)
+                    await ctx.storage.remove(key);
+                }
+                after = page.next;
+              } while (after);
+            });
+            return `Deleted local Marmot identity ${expectedProfile}.`;
+          }
           return command(sessionID, text, signal);
         }).catch((error: unknown) => {
           signal.throwIfAborted();

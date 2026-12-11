@@ -80,6 +80,11 @@ export class Bindings {
     });
   }
 
+  clearIdentity(sessionId: string, profile: string, pubkey: string) {
+    return this.update(sessionId, current => current.profile === profile &&
+      (!current.pubkey || current.pubkey === pubkey) ? { profile: null, groups: [] } : current);
+  }
+
   attach(sessionId: string, groupId: string, expectedProfile?: string, expectedPubkey?: string): Promise<Binding> {
     return this.changeGroup(sessionId, groupId, expectedProfile, true, expectedPubkey);
   }

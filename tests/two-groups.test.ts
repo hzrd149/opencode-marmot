@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Plugin } from "@opencode/plugin";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -17,7 +17,7 @@ type Operator = {
   acceptAndAttach(input: { sessionID: string; inviteId: string; expectedProfile: string; expectedPubkey: string },
     context: { signal: AbortSignal; error(code: string, message: string): Error }): Promise<{ groupId: string }>;
   sidebar(input: { sessionID: string }, context: { signal: AbortSignal }): Promise<SidebarStatus>;
-  execute(input: { sessionID: string; text: string }, context: {
+  execute(input: { sessionID: string; text: string; expectedProfile?: string; expectedPubkey?: string }, context: {
     signal: AbortSignal;
     error: (code: string, message: string) => Error;
   }): Promise<string>;
@@ -73,8 +73,8 @@ async function loadPlugin(directory: string, binary: string, storage: Map<string
       operator!.acceptAndAttach({ sessionID, inviteId, expectedProfile: "agent", expectedPubkey }, {
         signal: new AbortController().signal, error: (_code, message) => new Error(message),
       }),
-    async command(text: string) {
-      return operator!.execute({ sessionID, text }, {
+    async command(text: string, pin?: { expectedProfile: string; expectedPubkey: string }) {
+      return operator!.execute({ sessionID, text, ...pin }, {
         signal: new AbortController().signal, error: (_code, message) => new Error(message),
       });
     },
@@ -284,6 +284,14 @@ exec env -i ${assignments.join(" ")} ${quote(binary)} "$@"
     expect(await host.tool("marmot_groups")).toEqual([]);
     for (const group of groups) expect(await memberships()).toContainEqual(expect.objectContaining(group));
     expect(host.prompts).toHaveLength(targeted ? 2 : 1);
+    await expect(host.command("delete")).rejects.toThrow(/confirm/i);
+    await expect(host.command("delete", { expectedProfile: "agent", expectedPubkey: peerPubkey })).rejects.toThrow(/changed/i);
+    storage.set("binding:other-session", selected);
+    await host.command("delete", { expectedProfile: "agent", expectedPubkey: pubkey });
+    expect(await lstat(join(home, "profiles", "agent"), { throwIfNoEntry: false })).toBeUndefined();
+    expect(JSON.parse(await host.command("profiles"))).toEqual(["peer"]);
+    expect(JSON.parse(await host.command("binding"))).toEqual(unbound);
+    expect(storage.get("binding:other-session")).toEqual(unbound);
   } finally {
     try {
       await host?.cleanup?.();

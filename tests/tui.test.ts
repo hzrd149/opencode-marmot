@@ -26,6 +26,7 @@ const replies: Record<string, string> = {
   identity: JSON.stringify({ pubkey: "operator-pubkey", eventId: null, profile: { display_name: "Build Operator" } }),
   "create builder wss://one.example wss://two.example": "Profile created",
   unuse: "Detached profile",
+  delete: "Deleted local Marmot identity reviewer.",
   "name Build Operator": JSON.stringify({ pubkey: "operator-pubkey", eventId: "event-1", profile: { name: "Build Operator" } }),
   "relays wss://one.example wss://two.example": JSON.stringify({ relays: ["wss://one.example", "wss://two.example"] }),
   "key-package": JSON.stringify({ ref: "ref-1", relays: ["wss://one.example"] }),
@@ -93,6 +94,20 @@ function menuHost(action: string, ...choices: string[]) {
   const { category } = menuCommands.find(cmd => cmd.name === action)!;
   return host(category, ...(category === "Help" ? [] : [action]), ...choices);
 }
+
+test("identity deletion requires the exact profile name and pins the confirmed signer", async () => {
+  const cancel = await menuHost("delete");
+  expect(await cancel.dispatch("/marmot")).toEqual(["binding"]);
+  const wrong = await host();
+  wrong.prompt.mockResolvedValue("builder");
+  expect(await wrong.dispatch("/marmot delete")).toEqual(["binding"]);
+  const confirmed = await host();
+  confirmed.prompt.mockResolvedValue("reviewer");
+  expect(await confirmed.dispatch("/marmot delete")).toEqual(["binding", "delete"]);
+  expect(confirmed.execute.mock.calls.at(-1)![0]).toEqual({
+    sessionID, text: "delete", expectedProfile: "reviewer", expectedPubkey: "12".repeat(32),
+  });
+});
 
 test("bare /marmot opens the session menu and dismissing it only reads the binding", async () => {
   const ui = await host();

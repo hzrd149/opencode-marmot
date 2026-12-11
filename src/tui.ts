@@ -9,7 +9,7 @@ import { showShareDialog } from "./share-dialog.tsx";
 import { createSignal } from "solid-js";
 import { registerSidebar } from "./sidebar.tsx";
 
-const mutations = new Set(["use", "unuse", "create", "name", "relays", "key-package", "attach", "detach", "accept", "mentions", "trusted"]);
+const mutations = new Set(["use", "unuse", "create", "delete", "name", "relays", "key-package", "attach", "detach", "accept", "mentions", "trusted"]);
 const unboundActions = new Set(["use", "create", "profiles", "binding", "help"]);
 
 async function manage(ctx: Context, input: string, signal: AbortSignal, refreshSidebar: () => void) {
@@ -39,7 +39,7 @@ async function manage(ctx: Context, input: string, signal: AbortSignal, refreshS
     const result = await execute(text, profile);
     const [action] = text.split(/\s+/);
     if (mutations.has(action)) refreshSidebar();
-    if (["create", "use", "unuse", "attach", "detach", "mentions", "trusted"].includes(action)) {
+    if (["create", "delete", "use", "unuse", "attach", "detach", "mentions", "trusted"].includes(action)) {
       ctx.ui.toast.show({ title: "Marmot", message: result, variant: "success" });
     } else {
       await dialog.alert(operatorDialog(action, result));
@@ -190,6 +190,16 @@ async function manage(ctx: Context, input: string, signal: AbortSignal, refreshS
     }
     case "unuse":
       return confirmChange(input || action, `Detach ${profile}?`, "Clear this session’s profile and group attachments. The identity and its memberships are preserved.");
+    case "delete": {
+      if (args.length || !profile || !pubkey) throw new Error("Select the identity to delete, then use /marmot delete.");
+      const confirmation = await dialog.prompt({
+        title: `Permanently delete ${profile}?`,
+        description: `Delete this local signer, group state, messages, and cached files for all sessions using ${profile}. Relay data and other devices are unaffected. Type the profile name to confirm.`,
+        placeholder: profile,
+      });
+      if (confirmation === profile) await show("delete", profile);
+      return;
+    }
     case "name": {
       const name = input.slice(action.length).trim() || await ask(`Rename ${profile}`, "Nostr display name");
       if (name) await confirmChange(`name ${name}`, "Publish display name?", `Publish “${name}” on the Nostr profile for ${profile}.`);

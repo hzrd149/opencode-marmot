@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readFile, readdir, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { withMentions } from "./mentions.ts";
 
@@ -216,6 +216,36 @@ export class Marmots {
       if (signer?.isFile()) names.push(entry.name);
     }
     return names.sort();
+  }
+
+  async deleteProfile(pubkey: string, disconnect: () => Promise<void>) {
+    const { directory } = await this.namedProfileLocation();
+    if (basename(dirname(directory)) !== "profiles") throw new Error("Expected a named Marmot profile directory.");
+    const original = await lstat(directory);
+    const signerPath = join(directory, "signer.json");
+    const signer = await lstat(signerPath);
+    if (!original.isDirectory() || !signer.isFile() || (await this.verifyProfile()).pubkey.toLowerCase() !== pubkey)
+      throw new Error("The local identity changed. Refusing to delete it.");
+    await disconnect();
+    const stopped = await this.run<{ running: boolean; directory: string }>(["daemon", "stop"]);
+    const current = await lstat(directory);
+    const currentSigner = await lstat(signerPath);
+    if (stopped.running !== false || stopped.directory !== directory || current.dev !== original.dev ||
+      current.ino !== original.ino || currentSigner.dev !== signer.dev || currentSigner.ino !== signer.ino)
+      throw new Error("Could not confirm the stopped identity. No profile files were deleted.");
+    // Release the profile name atomically; a new same-name profile must never be removed by cleanup.
+    const trash = await mkdtemp(join(dirname(directory), ".deleting-"));
+    try {
+      await rename(directory, join(trash, "profile"));
+    } catch (error) {
+      await rmdir(trash);
+      throw error;
+    }
+    try {
+      await rm(trash, { recursive: true });
+    } catch (cause) {
+      throw new Error(`Profile removed from use, but local cleanup did not finish at ${trash}.`, { cause });
+    }
   }
 
   async createProfile(relays: string[]) {

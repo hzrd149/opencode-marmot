@@ -3,6 +3,7 @@ export const commands = [
   { name: "profiles", title: "List identities", category: "Identities" },
   { name: "create", argument: "<profile> [relay-url...]", title: "Create identity", category: "Identities" },
   { name: "use", argument: "<profile>", title: "Select identity", category: "Identities" },
+  { name: "delete", title: "Delete selected identity", category: "Identities" },
   { name: "unuse", title: "Disconnect identity", category: "Session" },
   { name: "identity", title: "View public profile", category: "Identities" },
   { name: "name", argument: "<display name>", title: "Edit display name", category: "Identities" },

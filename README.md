@@ -98,6 +98,7 @@ All of these operator actions are also in the `/marmot` menu:
 | `/marmot profiles` | List local profiles with a signer, including identities created with the CLI. |
 | `/marmot create reviewer <relay-url> [relay-url…]` | Create an identity and select it after provisioning succeeds. |
 | `/marmot use reviewer` / `/marmot unuse` | Select an existing identity or disconnect the current session. |
+| `/marmot delete` | Permanently delete the selected local identity. Under **Identities → Delete selected identity**, type the local profile name to confirm. This disconnects sessions using the identity, stops its daemon, and removes its signer, local messages, MLS state, and media cache. It does not erase relay events, copies on other devices, or OpenCode transcripts. |
 | `/marmot identity` / `/marmot name Release Reviewer` | Read public Nostr profile metadata or publish a new display name. The local profile name and public key stay the same. |
 | `/marmot relays <relay-url> [relay-url…]` | Replace the selected identity's relay list. |
 | `/marmot key-package` | Ensure there is an invitation key package. |
