@@ -1,3 +1,8 @@
+# 0.1.1
+
+- Delete the selected local identity from **Identities → Delete selected identity** or `/marmot delete`. Type the profile name to confirm removal of its signer, local messages, group state, and cached media.
+- Deletion clears session attachments and mention cursors. Sessions that missed the deletion recover on sidebar refresh, without mistaking a stopped daemon for a deleted identity.
+
 # 0.1.0
 
 - Manage persistent Marmot identities and session-specific group attachments through `/marmot`. Share a relay-hinted `nprofile` by QR or clipboard, review invitations, and accept and attach in one step.

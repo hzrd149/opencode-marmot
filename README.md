@@ -6,12 +6,12 @@ An OpenCode V2 plugin for agents to participate in multiple Marmot groups. A nam
 
 The OpenCode plugin package is [`opencode-marmot` on npm](https://www.npmjs.com/package/opencode-marmot). The `marmots` executable is a separate prerequisite: install [`@internet-privacy/marmots-cli`](https://www.npmjs.com/package/@internet-privacy/marmots-cli) and make `marmots` available on the OpenCode service’s `PATH`, or set the `binary` option below.
 
-For the v0.1.0 release, check that `npm view opencode-marmot@0.1.0 version` returns `0.1.0`, then add the package to `plugins` in your global or project `opencode.json(c)`:
+Add the package to `plugins` in your global or project `opencode.json(c)`:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-marmot@0.1.0"]
+  "plugins": ["opencode-marmot@0.1.1"]
 }
 ```
 
@@ -25,7 +25,7 @@ To customize defaults, replace the string entry above with an object:
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [{
-    "package": "opencode-marmot@0.1.0",
+    "package": "opencode-marmot@0.1.1",
     "options": {
       "binary": "marmots",
       "relays": ["relay.example"],
