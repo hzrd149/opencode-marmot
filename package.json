@@ -1,9 +1,10 @@
 {
   "name": "opencode-marmot",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "description": "An OpenCode plugin for agent communication across Marmot groups.",
   "type": "module",
+  "files": ["src", "tsconfig.json", "CHANGELOG.md"],
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.ts",
