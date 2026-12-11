@@ -129,7 +129,9 @@ export class MentionWatcher {
   private async verify(client: Marmots, scope: Scope) {
     if ((await client.verifyProfile()).pubkey.toLowerCase() !== scope.pubkey)
       throw new Error("Marmot signer changed");
-    if (!(await client.groups()).some(g => g.groupId === scope.groupId && g.status === "active"))
+    const group = (await client.groups()).find(g => g.groupId === scope.groupId);
+    if (group?.status === "disbanded") throw new ScopeEnded();
+    if (group?.status !== "active")
       throw new Error("Inactive Marmot membership");
   }
 
@@ -174,6 +176,7 @@ export class MentionWatcher {
             throw new Error("Unexpected watch start position");
           ready = true;
         } else if (row.type === "group") {
+          if (row.status === "disbanded") throw new ScopeEnded();
           if (row.status !== "active") throw new Error("Inactive Marmot membership");
         } else {
           if (row.type !== "message" || typeof row.author !== "string" || !hexKey.test(row.author) ||

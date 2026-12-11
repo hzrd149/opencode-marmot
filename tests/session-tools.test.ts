@@ -299,6 +299,22 @@ test("sharing waits for publication and accepting the invitation attaches only t
   }
 }, 20_000);
 
+test("a session can revoke trust, mute and detach while marmots is unavailable", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "marmot-revoke-"));
+  const session = "ses_revoke";
+  const storage = new Map<string, unknown>([[`binding:${session}`, { profile: "reviewer", pubkey, groups: [alpha], mentions: false }]]);
+  const host = await load(join(directory, "missing-cli"), directory, storage);
+  try {
+    await host.command(session, "trusted none");
+    await host.command(session, "mentions off");
+    await host.command(session, `detach ${alpha}`);
+    expect(JSON.parse(await host.command(session, "binding"))).toMatchObject({ trustedUsers: [], mentions: false, groups: [] });
+  } finally {
+    await host.cleanup?.();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("same-name signer replacement and legacy bindings require explicit reselection", async () => {
   const directory = await mkdtemp(join(tmpdir(), "marmot-pins-"));
   const storage = new Map<string, unknown>();

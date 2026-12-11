@@ -84,9 +84,10 @@ export class Bindings {
     return this.changeGroup(sessionId, groupId, expectedProfile, true, expectedPubkey);
   }
 
-  setMentions(sessionId: string, enabled: boolean): Promise<Binding> {
+  setMentions(sessionId: string, enabled: boolean, expectedPubkey?: string): Promise<Binding> {
     return this.update(sessionId, (current) => {
       if (!current.pubkey || !current.profile) throw new Error("Select a verified profile first.");
+      if (expectedPubkey !== undefined && current.pubkey !== expectedPubkey) throw new Error("Session signer changed");
       if (current.mentions === enabled) return current;
       const { mentions: _, mentionEpochs: __, ...rest } = current;
       if (!enabled) return { ...rest, mentions: false };

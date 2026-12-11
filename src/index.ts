@@ -98,17 +98,27 @@ export default Plugin.define({
         await watcher.reconcile(sessionID);
         return "Disconnected this session. The identity and its group memberships are preserved.";
       }
-      const { profile, pubkey, groups, client } = await connected(sessionID, signal);
-      switch (action) {
-        case "trusted":
+      if (action === "detach" || action === "mentions" || action === "trusted") {
+        // Session permissions live in OpenCode. Revocation must work with the daemon offline.
+        const { profile, pubkey } = await bindings.get(sessionID);
+        if (!profile || !pubkey) throw new Error("Select a verified profile first.");
+        if (action === "trusted") {
           await bindings.setTrustedUsers(sessionID, args.length === 1 && arg === "default" ? undefined :
             args.length === 1 && arg === "none" ? [] : args, pubkey);
           return "Trusted users updated for this session.";
-        case "mentions":
+        }
+        if (action === "mentions") {
           if (arg !== "on" && arg !== "off") throw new Error("Use /marmot mentions on or /marmot mentions off.");
-          await bindings.setMentions(sessionID, arg === "on");
+          await bindings.setMentions(sessionID, arg === "on", pubkey);
           await watcher.reconcile(sessionID);
           return `Mention wake-ups ${arg} for this session.`;
+        }
+        await bindings.detach(sessionID, arg.toLowerCase(), profile, pubkey);
+        await watcher.reconcile(sessionID);
+        return `Detached ${arg}. Marmot membership is unchanged.`;
+      }
+      const { profile, pubkey, groups, client } = await connected(sessionID, signal);
+      switch (action) {
         case "share": {
           const { relays } = await client.ensureKeyPackage();
           return format({ pubkey, relays });
@@ -136,14 +146,10 @@ export default Plugin.define({
           if (!(await client.groups()).some((group) => group.groupId === groupId && group.status === "active"))
             throw new Error("No active membership for that ID. Use an MLS group ID from /marmot groups.");
           signal.throwIfAborted();
-          await bindings.attach(sessionID, groupId, profile);
+          await bindings.attach(sessionID, groupId, profile, pubkey);
           await watcher.reconcile(sessionID);
           return `Attached ${groupId} to this session.`;
         }
-        case "detach":
-          await bindings.detach(sessionID, arg.toLowerCase(), profile);
-          await watcher.reconcile(sessionID);
-          return `Detached ${arg}. Marmot membership is unchanged.`;
         default:
           throw new Error(help);
       }
@@ -165,7 +171,7 @@ export default Plugin.define({
           const { groupId } = await client.accept(inviteId);
           // Once the Welcome is consumed, finish saving the attachment even if the dialog closes.
           try {
-            await bindings.attach(sessionID, groupId, expectedProfile);
+            await bindings.attach(sessionID, groupId, expectedProfile, expectedPubkey);
           } catch (error) {
             throw new Error(`Invitation accepted, but the attachment was not saved. Use /marmot attach ${groupId}.`, { cause: error });
           }

@@ -211,7 +211,14 @@ async function manage(ctx: Context, input: string, signal: AbortSignal, refreshS
           : `Detach group ${id} from this session? Membership is preserved.`);
       };
       if (args.length) return confirmGroup(input);
-      const memberships: Group[] = JSON.parse(await execute("groups", profile));
+      let memberships: Group[] = [];
+      try {
+        memberships = JSON.parse(await execute("groups", profile));
+      } catch (error) {
+        if (action !== "detach") throw error;
+        checkSession();
+        // Local attachment IDs remain usable when the daemon cannot resolve names.
+      }
       const byID = new Map(memberships.map((group) => [group.groupId, group]));
       const options = action === "detach"
         ? attached.map((id) => {
