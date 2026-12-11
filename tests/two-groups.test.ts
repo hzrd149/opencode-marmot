@@ -6,13 +6,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import plugin from "opencode-marmot";
-import { MarmotOperator } from "../src/operator-rpc.ts";
+import { MarmotOperator, type SidebarStatus } from "../src/operator-rpc.ts";
 
 const exec = promisify(execFile);
 const enabled = process.env.MARMOT_ACCEPTANCE === "1";
+const sessionID = "ses_two_groups";
 type ToolEditor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0];
 type Tool = Parameters<ToolEditor["add"]>[0];
 type Operator = {
+  acceptAndAttach(input: { sessionID: string; inviteId: string; expectedProfile: string; expectedPubkey: string },
+    context: { signal: AbortSignal; error(code: string, message: string): Error }): Promise<{ groupId: string }>;
+  sidebar(input: { sessionID: string }, context: { signal: AbortSignal }): Promise<SidebarStatus>;
   execute(input: { sessionID: string; text: string }, context: {
     signal: AbortSignal;
     error: (code: string, message: string) => Error;
@@ -23,16 +27,30 @@ async function loadPlugin(directory: string, binary: string, storage: Map<string
   let operator: Operator | undefined;
   const tools = new Map<string, Tool>();
   const location = { directory, project: { id: "project", directory, canonical: directory } };
-  const sessionID = "ses_two_groups";
+  type Prompt = Parameters<Plugin.Context["session"]["prompt"]>[0];
+  const prompts: Prompt[] = [];
   const cleanup = await plugin.setup({
     location,
     options: { binary },
     storage: {
       get: async (key: string) => structuredClone(storage.get(key)),
       set: async (key: string, value: unknown) => { storage.set(key, structuredClone(value)); },
+      remove: async (key: string) => { storage.delete(key); },
+      scan: async ({ prefix, after, limit }: Parameters<Plugin.Context["storage"]["scan"]>[0]) => {
+        const keys = [...storage.keys()].filter(key => key.startsWith(prefix) && (!after || key > after)).sort();
+        const page = keys.slice(0, limit);
+        return {
+          entries: page.map(key => ({ key, value: structuredClone(storage.get(key)) })),
+          next: page.length < keys.length ? page.at(-1) : undefined,
+        };
+      },
     },
     session: {
-      get: async () => ({ location }),
+      get: async (input: { sessionID: string }) => {
+        if (input.sessionID !== sessionID) throw new Error(`Unknown session: ${input.sessionID}`);
+        return { location };
+      },
+      prompt: async (input: Prompt) => { prompts.push(structuredClone(input)); },
     },
     rpc: {
       async register(definition: typeof MarmotOperator, handlers: Operator) {
@@ -49,6 +67,12 @@ async function loadPlugin(directory: string, binary: string, storage: Map<string
   } as unknown as Plugin.Context);
   return {
     cleanup,
+    prompts,
+    sidebar: () => operator!.sidebar({ sessionID }, { signal: new AbortController().signal }),
+    acceptAndAttach: (inviteId: string, expectedPubkey: string) =>
+      operator!.acceptAndAttach({ sessionID, inviteId, expectedProfile: "agent", expectedPubkey }, {
+        signal: new AbortController().signal, error: (_code, message) => new Error(message),
+      }),
     async command(text: string) {
       return operator!.execute({ sessionID, text }, {
         signal: new AbortController().signal, error: (_code, message) => new Error(message),
@@ -115,7 +139,7 @@ test.skipIf(!enabled)("one session joins, attaches and routes messages across tw
       cwd: root, env, stdout: "ignore", stderr: "inherit",
     }));
     await eventually(() => cli("peer", "daemon", "status"), (status) => status.running);
-    await cli("peer", "signer", "generate");
+    const { pubkey: peerPubkey } = await cli("peer", "signer", "generate");
 
     // The plugin spawns its own binary; give it the same private environment
     // without changing process.env for any other test or plugin instance.
@@ -123,7 +147,7 @@ test.skipIf(!enabled)("one session joins, attaches and routes messages across tw
     const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
     const assignments = Object.entries(env).map(([key, value]) => quote(`${key}=${value}`));
     await writeFile(wrapper, `#!/bin/sh
-if [ "$1" != "--profile" ] || [ "$2" != "agent" ]; then set -- --no-autostart "$@"; fi
+if [ "$1" != "--no-autostart" ] && [ "$2" != "agent" ]; then set -- --no-autostart "$@"; fi
 exec env -i ${assignments.join(" ")} ${quote(binary)} "$@"
 `,
       { mode: 0o700 });
@@ -153,21 +177,33 @@ exec env -i ${assignments.join(" ")} ${quote(binary)} "$@"
     });
     const groups: { groupId: string; name: string }[] = [];
     for (const name of ["orchard", "harbor"]) {
+      const shared = JSON.parse(await host.command("share"));
+      expect(shared).toEqual({ pubkey, relays: [relay] });
       const { groupId } = await cli("peer", "group", "create", name);
-      await cli("peer", "invite", "send", groupId, pubkey);
+      await cli("peer", "invite", "send", groupId, shared.pubkey);
       const invites = await eventually(async () => JSON.parse(await host!.command("invites")), (list) => list.length > 0);
       const { inviteId } = invites[0];
       expect(JSON.parse(await host.command(`preview ${inviteId}`))).toMatchObject({ groupId });
-      expect(JSON.parse(await host.command(`accept ${inviteId}`))).toMatchObject({ groupId });
+      if (name === "orchard") {
+        expect(JSON.parse(await host.command(`accept ${inviteId}`))).toMatchObject({ groupId });
+        expect(await host.tool("marmot_groups")).toEqual([]);
+        await expect(host.tool("marmot_read", { groupId })).rejects.toThrow(/attach/i);
+        await host.command(`attach ${groupId}`);
+      } else {
+        expect(await host.acceptAndAttach(inviteId, shared.pubkey)).toEqual({ groupId });
+      }
       groups.push({ groupId, name });
     }
     const [first, second] = groups;
     const memberships = async () => JSON.parse(await host!.command("groups"));
     for (const group of groups) expect(await memberships()).toContainEqual(expect.objectContaining(group));
-    expect(await host.tool("marmot_groups")).toEqual([]);
-    await expect(host.tool("marmot_read", { groupId: first.groupId })).rejects.toThrow(/attach/i);
-    for (const { groupId } of groups) await host.command(`attach ${groupId}`);
+    expect(await host.sidebar()).toEqual({
+      profile: "agent", identity: "ready", groupsKnown: true,
+      groups: groups.map(({ name }) => ({ name, active: true })),
+    });
 
+    // Attaching starts watches by default; restoring them must also preserve their positions.
+    await eventually(async () => [...storage.keys()].filter(key => key.startsWith("mention:")), keys => keys.length === 2);
     await host.cleanup?.();
     host = await loadPlugin(root, wrapper, storage);
     const attachments = await host.tool("marmot_groups");
@@ -190,6 +226,52 @@ exec env -i ${assignments.join(" ")} ${quote(binary)} "$@"
       }
       expect(await host.tool("marmot_read", { groupId, limit: 1 })).toHaveLength(1);
     }
+
+    const npub = async (key: string) => (await exec(nak, ["encode", "npub", key], { cwd: root, env })).stdout.trim();
+    const agentRef = `nostr:${await npub(pubkey)}`;
+    const peerRef = `nostr:${await npub(peerPubkey)}`;
+    const groupId = second.groupId;
+    await cli("peer", "message", "send", groupId, "ordinary discussion");
+    const ownText = `cc myself ${agentRef}`;
+    await host.tool("marmot_send", { groupId, text: ownText, mentions: [peerPubkey] });
+    await eventually(() => cli("peer", "message", "list", groupId),
+      list => list.some((message: { content: string }) => message.content === `${ownText}\n${peerRef}`));
+    const inbound = `question for ${agentRef}`;
+    const { messageId } = await cli("peer", "message", "send", groupId, inbound);
+    await eventually(async () => host!.prompts, prompts => prompts.length > 0);
+    expect(host.prompts).toEqual([expect.objectContaining({
+      sessionID, delivery: "queue", metadata: expect.objectContaining({ eventID: messageId, author: peerPubkey, groupId }),
+      text: expect.stringContaining(inbound),
+    })]);
+    const messageHelp = await exec(binary, ["message", "--help"], { env, cwd: root });
+    const targeted = process.env.MARMOT_TARGETED_ACCEPTANCE === "1" || /^\s+reactions\s/m.test(messageHelp.stdout);
+    if (targeted) {
+      const answer = await host.tool("marmot_reply", { groupId, messageId, text: "answer" });
+      const peerChats = await eventually(() => cli("peer", "message", "list", groupId),
+        rows => rows.some((m: { messageId: string }) => m.messageId === answer.messageId));
+      expect(peerChats).toContainEqual(expect.objectContaining({
+        messageId: answer.messageId, author: pubkey,
+        replyTo: { messageId, author: peerPubkey, preview: inbound },
+      }));
+      const followup = await cli("peer", "message", "reply", groupId, answer.messageId, "followup without mention");
+      await eventually(async () => host!.prompts, prompts => prompts.length === 2);
+      const replyTo = {messageId: answer.messageId, author: pubkey, preview: "answer"};
+      expect(host.prompts[1]).toMatchObject({
+        metadata: { eventID: followup.messageId, author: peerPubkey, trusted: false },
+        text: expect.stringContaining(JSON.stringify(replyTo)),
+      });
+      expect(await host.tool("marmot_read", {groupId})).toContainEqual(expect.objectContaining({
+        messageId: followup.messageId, author: peerPubkey, replyTo,
+      }));
+      const sent = await host.tool("marmot_react", { groupId, messageId, reaction: "✅" });
+      const remote = await eventually(() => cli("peer", "message", "reactions", groupId, messageId), rows => rows.length === 1);
+      expect(remote[0]).toMatchObject({reactionId: sent.messageId, author: pubkey, reaction: "✅"});
+      const incoming = await cli("peer", "message", "react", groupId, messageId, "👀");
+      const local = await eventually(() => host!.tool("marmot_reactions", {groupId, messageId}), rows => rows.length === 2);
+      expect(local).toContainEqual(expect.objectContaining({reactionId: incoming.messageId, author: peerPubkey, reaction: "👀"}));
+      await expect(host.tool("marmot_reply", {groupId: first.groupId, messageId, text: "wrong group"}))
+        .rejects.toThrow(/not retained/i);
+    }
     await host.command(`detach ${first.groupId}`);
     expect(await host.tool("marmot_groups")).toEqual([second]);
     await expect(host.tool("marmot_read", { groupId: first.groupId })).rejects.toThrow(/attach/i);
@@ -201,6 +283,7 @@ exec env -i ${assignments.join(" ")} ${quote(binary)} "$@"
     expect(JSON.parse(await host.command("binding"))).toEqual(selected);
     expect(await host.tool("marmot_groups")).toEqual([]);
     for (const group of groups) expect(await memberships()).toContainEqual(expect.objectContaining(group));
+    expect(host.prompts).toHaveLength(targeted ? 2 : 1);
   } finally {
     try {
       await host?.cleanup?.();

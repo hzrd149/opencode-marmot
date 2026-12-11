@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, readdir, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
+import { withMentions } from "./mentions.ts";
 
 export interface KeyPackage {
   ref: string;
@@ -48,6 +49,7 @@ export interface AcceptedGroup extends Group {
 }
 
 export interface Message {
+  replyTo?: { messageId: string; author?: string; preview?: string };
   groupId: string;
   messageId: string;
   author: string;
@@ -96,7 +98,7 @@ function publicKey(pubkey: unknown) {
   return pubkey;
 }
 
-function relayUrls(relays: string[]) {
+export function relayUrls(relays: string[]) {
   if (!Array.isArray(relays) || !relays.length) throw new Error("Specify at least one relay host or URL");
   const normalized = relays.map((relay) => {
     const invalid = "Expected a relay host or WebSocket URL without a query string or fragment";
@@ -137,17 +139,19 @@ export class Marmots {
     readonly profile: string,
     private readonly executable = "marmots",
     private readonly signal?: AbortSignal,
+    private readonly autostart = true,
   ) {
     if (!profileName.test(profile)) throw new Error("Invalid profile name");
   }
 
-  private async run<T>(args: string[], input?: string): Promise<T> {
+  protected async run<T>(args: string[], input?: string): Promise<T> {
     const timeout = AbortSignal.timeout(60_000);
     const signal = this.signal ? AbortSignal.any([this.signal, timeout]) : timeout;
     signal.throwIfAborted();
     const command = `marmots ${args.slice(0, 2).join(" ")}`;
     return new Promise<T>((resolve, reject) => {
-      const child = execFile(this.executable, ["--profile", this.profile, "--json", ...args], {
+      const globals = this.autostart ? [] : ["--no-autostart"];
+      const child = execFile(this.executable, [...globals, "--profile", this.profile, "--json", ...args], {
         signal, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, encoding: "utf8",
       }, (error, stdout, stderr) => {
         const dispatchedSend = input !== undefined && !!child.pid;
@@ -176,7 +180,7 @@ export class Marmots {
     });
   }
 
-  private async signer() {
+  async signer() {
     const result = await this.run<{ pubkey: string }>(["signer", "status"]);
     return { pubkey: publicKey(result?.pubkey) };
   }
@@ -352,15 +356,34 @@ export class Marmots {
     return this.run<Message[]>(["message", "list", groupOperand(groupId), "--limit", String(limit)]);
   }
 
-  async send(groupId: string, text: string) {
+  async send(groupId: string, text: string, mentions?: string[]) {
     if (!text.trim()) throw new Error("Message must not be empty");
     const id = groupOperand(groupId);
-    const result = await this.run<SendResult>(["message", "send", id, "--stdin"], text);
+    return this.sendContent(id, ["message", "send", id], withMentions(text, mentions));
+  }
+
+  async targeted(action: "reply" | "react" | "reactions", groupId: string, messageId: string, content?: string) {
+    const id = groupOperand(groupId);
+    if (!/^[a-f0-9]{64}$/i.test(messageId)) throw new Error("Expected a full message ID.");
+    const args = ["message", action, id, messageId.toLowerCase()];
+    try {
+      if (action === "reactions") return await this.run<unknown[]>(args);
+      if (!content?.trim()) throw new Error("Expected nonempty content.");
+      return await this.sendContent(id, args, content);
+    } catch (error) {
+      if (error instanceof Error && /: (?:USAGE: Unknown (?:command|option '--stdin')|BAD_REQUEST: Invalid RPC request or unknown method)/i.test(error.message))
+        throw new Error(`message ${action} requires an updated marmots CLI and profile daemon.`, { cause: error });
+      throw error;
+    }
+  }
+
+  private async sendContent(id: string, args: string[], content: string) {
+    const result = await this.run<SendResult>([...args, "--stdin"], content);
     if (result?.groupId !== id || typeof result.messageId !== "string" || !/^[0-9a-f]{64}$/i.test(result.messageId) ||
       !Array.isArray(result.relays) || !result.relays.length || !result.relays.every(r => typeof r === "string") ||
       !result.failedRelays || typeof result.failedRelays !== "object" || Array.isArray(result.failedRelays) ||
       !Object.values(result.failedRelays).every(reason => typeof reason === "string")) {
-      throw deliveryUnknown("marmots message send: invalid acknowledgement");
+      throw deliveryUnknown(`marmots message ${args[1]}: invalid acknowledgement`);
     }
     return result;
   }

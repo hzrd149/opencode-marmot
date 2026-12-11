@@ -1,7 +1,24 @@
 import { expect, test } from "bun:test";
 import { Bindings } from "../src/bindings.ts";
+import { asNpub } from "../src/mentions.ts";
 
 const pubkey = "ab".repeat(32);
+
+test("a session can override, clear and restore the configured trusted keys", async () => {
+  const storage = memoryStorage();
+  const key = asNpub(pubkey);
+  const bindings = new Bindings(storage, true, [key]);
+  await bindings.setProfile("one", "agent", pubkey);
+  expect((await bindings.get("one")).trustedUsers).toEqual([key]);
+  await bindings.setTrustedUsers("one", [], pubkey);
+  expect((await new Bindings(storage, true, [key]).get("one")).trustedUsers).toEqual([]);
+  await bindings.setTrustedUsers("one", undefined, pubkey);
+  expect((await bindings.get("one")).trustedUsers).toEqual([key]);
+  await bindings.setTrustedUsers("one", [key.toUpperCase(), key], pubkey);
+  expect((await new Bindings(storage).get("one")).trustedUsers).toEqual([key]);
+  await bindings.setProfile("one", "other", "cc".repeat(32));
+  expect((await new Bindings(storage).get("one")).trustedUsers).toBeUndefined();
+});
 
 function memoryStorage() {
   type Storage = ConstructorParameters<typeof Bindings>[0];
@@ -22,7 +39,7 @@ test("bindings survive new instances and remain scoped to a session and profile"
   await bindings.attach("one", "00Ab");
   await bindings.attach("one", "00ab");
   await bindings.setProfile("one", "_bot-1.dev", pubkey.toUpperCase());
-  expect(await new Bindings(storage).get("one")).toEqual({ profile: "_bot-1.dev", pubkey, groups: ["00ab"] });
+  expect(await new Bindings(storage).get("one")).toMatchObject({ profile: "_bot-1.dev", pubkey, groups: ["00ab"] });
   expect(await bindings.detach("one", "00ab")).toEqual({ profile: "_bot-1.dev", pubkey, groups: [] });
   expect(await bindings.get("two")).toEqual({ profile: null, groups: [] });
   expect(await bindings.setProfile("one", "other")).toEqual({ profile: "other", groups: [] });
@@ -43,6 +60,24 @@ test("legacy selections and same-name signer changes cannot inherit attached gro
   expect(await bindings.setProfile("one", null)).toEqual({ profile: null, groups: [] });
 });
 
+test("mention delivery defaults on and a mute persists across reload for the pinned identity", async () => {
+  const storage = memoryStorage();
+  const bindings = new Bindings(storage);
+  await expect(bindings.setMentions("one", true)).rejects.toThrow(/verified/);
+  await bindings.setProfile("one", "alice", pubkey);
+  expect((await bindings.get("one")).mentions).toBeUndefined();
+  await bindings.attach("one", "aa");
+  const firstEpoch = (await bindings.get("one")).mentionEpochs?.aa;
+  expect(firstEpoch).toBeTruthy();
+  await bindings.setMentions("one", false);
+  expect((await new Bindings(storage).get("one")).mentions).toBe(false);
+  await bindings.setMentions("one", true);
+  expect((await bindings.get("one")).mentionEpochs?.aa).not.toBe(firstEpoch);
+  await bindings.setMentions("one", false);
+  await bindings.setProfile("one", "alice", "cd".repeat(32));
+  expect((await bindings.get("one")).mentions).toBeUndefined();
+});
+
 test("invalid signer pins are rejected rather than treated as legacy bindings", async () => {
   const storage = memoryStorage();
   const bindings = new Bindings(storage);
@@ -52,6 +87,20 @@ test("invalid signer pins are rejected rather than treated as legacy bindings", 
     await expect(bindings.get("invalid")).rejects.toThrow(/invalid stored/i);
   }
   await expect(bindings.setProfile("one", null, pubkey)).rejects.toThrow(/pubkey/i);
+});
+
+test("explicit mention preferences survive a change to plugin defaults", async () => {
+  const storage = memoryStorage();
+  const muted = new Bindings(storage, false);
+  const enabled = new Bindings(storage, true);
+  await muted.setProfile("one", "alice", pubkey);
+  await muted.attach("one", "aa");
+  expect((await muted.get("one")).mentions).toBe(false);
+  expect((await enabled.get("one")).mentions).not.toBe(false);
+  await enabled.setMentions("one", true);
+  expect((await muted.get("one")).mentions).toBe(true);
+  await muted.setMentions("one", false);
+  expect((await enabled.get("one")).mentions).toBe(false);
 });
 
 test("validates profile and group inputs before changing storage", async () => {

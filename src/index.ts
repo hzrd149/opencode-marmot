@@ -1,8 +1,13 @@
 import { Plugin } from "@opencode/plugin";
 import { resolve } from "node:path";
 import { Bindings } from "./bindings.ts";
+import { addGroupTools } from "./group-tools.ts";
+import { addMediaTools, MediaClient } from "./media-tools.ts";
+import { parseSettings } from "./settings.ts";
 import { Marmots } from "./marmots.ts";
-import { MarmotOperator } from "./operator-rpc.ts";
+import { MentionWatcher } from "./mention-watcher.ts";
+import { addReplyTools } from "./reply-tools.ts";
+import { MarmotOperator, type SidebarStatus } from "./operator-rpc.ts";
 
 import { commands, help } from "./commands.ts";
 
@@ -18,7 +23,9 @@ export default Plugin.define({
     const binary = ctx.options.binary ?? "marmots";
     if (typeof binary !== "string" || !binary.trim()) throw new Error("binary must be an executable name or path.");
     const executable = binary.includes("/") ? resolve(ctx.location.directory, binary) : binary;
-    const bindings = new Bindings(ctx.storage);
+    const settings = parseSettings(ctx.options);
+    const bindings = new Bindings(ctx.storage, settings.mentions, settings.trustedUsers);
+    const watcher = new MentionWatcher(ctx, executable, bindings);
     const shutdown = new AbortController();
     const pending = new Map<string, Promise<unknown>>();
 
@@ -44,10 +51,10 @@ export default Plugin.define({
       if (!profile) throw new Error("Select a profile first with /marmot use <profile>.");
       if (requiredGroup !== undefined && !groups.includes(requiredGroup))
         throw new Error("Group is not attached to this session.");
-      const client = new Marmots(profile, executable, signal);
+      const client = new MediaClient(profile, executable, signal);
       if (!pubkey || (await client.verifyProfile()).pubkey.toLowerCase() !== pubkey)
         throw new Error("The session's signer is unverified or changed. Select the profile again, then reattach its groups.");
-      return { profile, groups, client };
+      return { profile, pubkey, groups, client };
     }
 
     async function attachedClient(sessionID: string, groupId: string, signal: AbortSignal) {
@@ -63,8 +70,9 @@ export default Plugin.define({
       const [arg] = args;
       const definition = commands.find((entry) => entry.name === (action || "help"));
       if (!definition || ("argument" in definition) !== Boolean(arg)) throw new Error(help);
-      if (action === "create" && args.length < 2) throw new Error("Use /marmot create <profile> <relay-url...>.");
-      if (args.length > 1 && !["create", "relays", "name"].includes(action)) throw new Error(help);
+      if (action === "create" && args.length < 2 && !settings.relays.length)
+        throw new Error("Configure default relays or use /marmot create <profile> <relay-url...>.");
+      if (args.length > 1 && !["create", "relays", "name", "trusted"].includes(action)) throw new Error(help);
       if (!action || action === "help") return help;
       if (action === "binding") return format(await bindings.get(sessionID));
       if (action === "profiles") {
@@ -72,7 +80,9 @@ export default Plugin.define({
       }
       if (action === "create" || action === "use") {
         const client = new Marmots(arg, executable, signal);
-        const identity = action === "create" ? await client.createProfile(args.slice(1)) : await client.verifyProfile();
+        const identity = action === "create"
+          ? await client.createProfile(args.length > 1 ? args.slice(1) : settings.relays)
+          : await client.verifyProfile();
         signal.throwIfAborted();
         try {
           await bindings.setProfile(sessionID, arg, identity.pubkey);
@@ -80,14 +90,29 @@ export default Plugin.define({
           if (action !== "create") throw error;
           throw new Error(`Identity ${arg} was created but could not be selected. Retry /marmot use ${arg}.`, { cause: error });
         }
+        await watcher.reconcile(sessionID);
         return `Using Marmot profile ${arg}. Public key: ${identity.pubkey}.`;
       }
       if (action === "unuse") {
         await bindings.setProfile(sessionID, null);
+        await watcher.reconcile(sessionID);
         return "Disconnected this session. The identity and its group memberships are preserved.";
       }
-      const { profile, groups, client } = await connected(sessionID, signal);
+      const { profile, pubkey, groups, client } = await connected(sessionID, signal);
       switch (action) {
+        case "trusted":
+          await bindings.setTrustedUsers(sessionID, args.length === 1 && arg === "default" ? undefined :
+            args.length === 1 && arg === "none" ? [] : args, pubkey);
+          return "Trusted users updated for this session.";
+        case "mentions":
+          if (arg !== "on" && arg !== "off") throw new Error("Use /marmot mentions on or /marmot mentions off.");
+          await bindings.setMentions(sessionID, arg === "on");
+          await watcher.reconcile(sessionID);
+          return `Mention wake-ups ${arg} for this session.`;
+        case "share": {
+          const { relays } = await client.ensureKeyPackage();
+          return format({ pubkey, relays });
+        }
         case "identity":
           return format(await client.profileInfo());
         case "name":
@@ -112,10 +137,12 @@ export default Plugin.define({
             throw new Error("No active membership for that ID. Use an MLS group ID from /marmot groups.");
           signal.throwIfAborted();
           await bindings.attach(sessionID, groupId, profile);
+          await watcher.reconcile(sessionID);
           return `Attached ${groupId} to this session.`;
         }
         case "detach":
           await bindings.detach(sessionID, arg.toLowerCase(), profile);
+          await watcher.reconcile(sessionID);
           return `Detached ${arg}. Marmot membership is unchanged.`;
         default:
           throw new Error(help);
@@ -123,6 +150,58 @@ export default Plugin.define({
     }
 
     await ctx.rpc.register(MarmotOperator, {
+      acceptAndAttach: async (input, context) => {
+        const { sessionID, inviteId, expectedProfile, expectedPubkey } = input as {
+          sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"];
+          inviteId: string; expectedProfile: string; expectedPubkey: string;
+        };
+        const signal = AbortSignal.any([context.signal, shutdown.signal]);
+        return run(sessionID, async () => {
+          signal.throwIfAborted();
+          const binding = await bindings.get(sessionID);
+          if (binding.profile !== expectedProfile || binding.pubkey !== expectedPubkey)
+            throw new Error("The session's identity changed. Open /marmot share again.");
+          const { client } = await connected(sessionID, signal);
+          const { groupId } = await client.accept(inviteId);
+          // Once the Welcome is consumed, finish saving the attachment even if the dialog closes.
+          try {
+            await bindings.attach(sessionID, groupId, expectedProfile);
+          } catch (error) {
+            throw new Error(`Invitation accepted, but the attachment was not saved. Use /marmot attach ${groupId}.`, { cause: error });
+          }
+          await watcher.reconcile(sessionID);
+          return { groupId };
+        }).catch((error: unknown) => {
+          throw context.error("operator_error", error instanceof Error ? error.message : "Could not accept the invitation.", {});
+        });
+      },
+      sidebar: async (input, context): Promise<SidebarStatus> => {
+        const { sessionID } = input as { sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"] };
+        const signal = AbortSignal.any([context.signal, shutdown.signal]);
+        const session = await ctx.session.get({ sessionID }, { signal });
+        if (session.location?.directory !== ctx.location.directory) throw new Error("Session location changed.");
+        const { profile, pubkey, groups } = await bindings.get(sessionID);
+        if (!profile) return { profile, identity: "unbound", groupsKnown: true, groups: [] };
+
+        // A passive sidebar must never start a daemon or block a send behind its status checks.
+        const client = new Marmots(profile, executable, signal, false);
+        let identity: SidebarStatus["identity"] = "unavailable";
+        try {
+          if (pubkey && (await client.signer()).pubkey.toLowerCase() === pubkey) identity = "ready";
+          if (!groups.length || identity !== "ready") return { profile, identity, groupsKnown: !groups.length, groups: [] };
+          const memberships = new Map((await client.groups(groups)).map(group => [group.groupId, group]));
+          return {
+            profile, identity, groupsKnown: true,
+            groups: groups.map(id => {
+              const group = memberships.get(id);
+              return { name: group?.name ?? null, active: group?.status === "active" };
+            }),
+          };
+        } catch {
+          signal.throwIfAborted();
+          return { profile, identity, groupsKnown: !groups.length, groups: [] };
+        }
+      },
       execute: async (input, context) => {
         const { sessionID, text, expectedProfile, expectedPubkey } = input as {
           sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"];
@@ -146,6 +225,10 @@ export default Plugin.define({
       },
     });
     await ctx.tool.transform((editor) => {
+      addReplyTools(editor, { run, attachedClient, shutdown: shutdown.signal });
+      addMediaTools(editor, { run, attachedClient, directory: ctx.location.directory, shutdown: shutdown.signal });
+      addGroupTools(editor, { run, connected, bindings, shutdown: shutdown.signal,
+        reconcile: id => watcher.reconcile(id), mediaServers: settings.mediaServers });
       editor.add({
         name: "marmot_groups",
         description: "List Marmot groups attached to this session.",
@@ -171,7 +254,7 @@ export default Plugin.define({
           additionalProperties: false,
         },
         execute: async (input, context) => {
-          const { groupId, limit = 20 } = input as { groupId: string; limit?: number };
+          const { groupId, limit = settings.readLimit } = input as { groupId: string; limit?: number };
           if (!Number.isInteger(limit) || limit < 1 || limit > 100)
             throw new Error("limit must be an integer between 1 and 100.");
           const signal = AbortSignal.any([context.signal, shutdown.signal]);
@@ -183,26 +266,29 @@ export default Plugin.define({
       });
       editor.add({
         name: "marmot_send",
-        description: "Send text as this session's Marmot identity to the specified attached group.",
+        description: "Send text to one attached Marmot group. Optionally mention people by npub, nprofile, or hex public key.",
         input: {
           type: "object",
-          properties: { groupId: groupIdSchema, text: { type: "string", minLength: 1 } },
+          properties: { groupId: groupIdSchema, text: { type: "string", minLength: 1 },
+            mentions: { type: "array", items: { type: "string" } } },
           required: ["groupId", "text"],
           additionalProperties: false,
         },
         execute: async (input, context) => {
-          const { groupId, text } = input as { groupId: string; text: string };
+          const { groupId, text, mentions } = input as { groupId: string; text: string; mentions?: string[] };
           const signal = AbortSignal.any([context.signal, shutdown.signal]);
           return run(context.sessionID, async () => {
             const client = await attachedClient(context.sessionID, groupId, signal);
-            return { content: format(await client.send(groupId.toLowerCase(), text)) };
+            return { content: format(await client.send(groupId.toLowerCase(), text, mentions)) };
           });
         },
       });
     });
+    await watcher.restore();
     return async () => {
       shutdown.abort();
       await Promise.allSettled(pending.values());
+      await watcher.close();
     };
   },
 });

@@ -1,12 +1,14 @@
 import { expect, mock, test } from "bun:test";
+import "@opentui/solid/preload";
 import type { Context, KeymapCommand, KeymapLayer } from "@opencode/plugin/tui/context";
 import { MarmotOperator } from "opencode-marmot/rpc";
-import tui from "opencode-marmot/tui";
+import { commands as menuCommands } from "../src/commands.ts";
 
+const { default: tui } = await import("opencode-marmot/tui");
 const sessionID = "ses_marmot";
 const location = { directory: "/projects/marmot" };
 const replies: Record<string, string> = {
-  binding: JSON.stringify({ profile: "reviewer", groups: ["ab12"] }),
+  binding: JSON.stringify({ profile: "reviewer", pubkey: "12".repeat(32), groups: ["ab12"] }),
   help: "/marmot use <profile>\n/marmot status",
   status: JSON.stringify({
     profile: "reviewer",
@@ -14,17 +16,20 @@ const replies: Record<string, string> = {
     attached: ["ab12"],
   }),
   groups: JSON.stringify([{ groupId: "ab12", name: "Review", status: "active" }, { groupId: "cd34", name: "Build", status: "active" }]),
+  share: JSON.stringify({ pubkey: "12".repeat(32) }),
   "attach cd34": "Attached",
   "detach ab12": "Detached",
+  "mentions on": "Mention wakes enabled",
+  "mentions off": "Mention wakes disabled",
   "use builder": "Profile selected",
   profiles: JSON.stringify(["reviewer", "builder"]),
-  identity: JSON.stringify({ display_name: "Build Operator" }),
+  identity: JSON.stringify({ pubkey: "operator-pubkey", eventId: null, profile: { display_name: "Build Operator" } }),
   "create builder wss://one.example wss://two.example": "Profile created",
   unuse: "Detached profile",
-  "name Build Operator": "Name published",
-  "relays wss://one.example wss://two.example": "Relays updated",
-  "key-package": "Key package published",
-  "accept invite-1": "{}",
+  "name Build Operator": JSON.stringify({ pubkey: "operator-pubkey", eventId: "event-1", profile: { name: "Build Operator" } }),
+  "relays wss://one.example wss://two.example": JSON.stringify({ relays: ["wss://one.example", "wss://two.example"] }),
+  "key-package": JSON.stringify({ ref: "ref-1", relays: ["wss://one.example"] }),
+  "accept invite-1": JSON.stringify({ name: "Build", groupId: "cd34", status: "active", members: [], relays: [] }),
   invites: JSON.stringify([{ inviteId: "invite-1" }]),
   "preview invite-1": JSON.stringify({ inviteId: "invite-1", groupId: "cd34", relays: [] }),
 };
@@ -33,12 +38,18 @@ async function host(...choices: string[]) {
   const responses = { ...replies };
   const commands: KeymapCommand[] = [];
   const alert = mock(async (_options: { title: string; message: string }) => {});
-  const select = mock(async (_options: { title: string; options: { title: string; value: string; disabled?: boolean }[] }) => choices.shift());
+  const show = mock((_render: Parameters<Context["ui"]["dialog"]["show"]>[0]) => {});
+  const select = mock(async (menu: { title: string; options: { title: string; value: string; disabled?: boolean }[] }) => {
+    const choice = choices.shift();
+    if (choice) expect(menu.options.some(option => option.value === choice && !option.disabled)).toBe(true);
+    return choice;
+  });
   const confirm = mock(async (_options: { message: string }) => false);
   const prompt = mock(async (): Promise<string | undefined> => undefined);
   const toast = mock((_options: { variant: string }) => {});
   const sessionAccess = mock(() => { throw new Error("Unexpected session client access"); });
-  const execute = mock(async (input: { sessionID: string; text: string; expectedProfile?: string | null }, options: { location: typeof location }) => {
+  const acceptAndAttach = mock(async (_input: unknown) => ({ groupId: "cd34" }));
+  const execute = mock(async (input: { sessionID: string; text: string; expectedProfile?: string | null; expectedPubkey?: string | null }, options: { location: typeof location }) => {
     expect(input.sessionID).toBe(sessionID);
     expect(options.location).toEqual(location);
     if (!(input.text in responses)) throw new Error(`Unexpected command: ${input.text}`);
@@ -49,14 +60,16 @@ async function host(...choices: string[]) {
     client: {
       rpc: (definition: typeof MarmotOperator) => {
         expect(definition).toBe(MarmotOperator);
-        return { execute };
+        return { execute, acceptAndAttach };
       },
       get session() { return sessionAccess(); },
     },
     data: { session: { get: () => ({ location }) } },
+    theme: { text: { base: "#ffffff" } },
     ui: {
+      slot: () => () => {},
       router: { current: () => ({ type: "session", sessionID }) },
-      dialog: { alert, select, confirm, prompt },
+      dialog: { alert, select, confirm, prompt, show, set: () => {}, clear: () => {} },
       toast: { show: toast },
     },
   } as unknown as Context);
@@ -73,7 +86,12 @@ async function host(...choices: string[]) {
     expect(sessionAccess).not.toHaveBeenCalled();
     return execute.mock.calls.map(([input]) => input.text);
   }
-  return { dispatch, select, alert, confirm, prompt, responses, execute };
+  return { dispatch, select, alert, confirm, prompt, responses, execute, show, commands, acceptAndAttach };
+}
+
+function menuHost(action: string, ...choices: string[]) {
+  const { category } = menuCommands.find(cmd => cmd.name === action)!;
+  return host(category, ...(category === "Help" ? [] : [action]), ...choices);
 }
 
 test("bare /marmot opens the session menu and dismissing it only reads the binding", async () => {
@@ -81,7 +99,63 @@ test("bare /marmot opens the session menu and dismissing it only reads the bindi
   expect(await ui.dispatch("/marmot")).toEqual(["binding"]);
   const [[menu]] = ui.select.mock.calls;
   expect(menu.title).toContain("reviewer");
-  expect(menu.options.map(({ value }) => value).sort()).toEqual(["accept", "attach", "binding", "create", "detach", "groups", "help", "identity", "invites", "key-package", "name", "preview", "profiles", "relays", "status", "unuse", "use"]);
+  expect(menu.options.map(({ value }) => value)).toEqual(["Identities", "Session", "Groups", "Invitations", "Help"]);
+});
+
+test("Back returns to the section list without running an action", async () => {
+  const ui = await host("Identities", "back", "Groups");
+  expect(await ui.dispatch("/marmot")).toEqual(["binding"]);
+  expect(ui.select.mock.calls.at(-1)?.[0].title).toBe("Marmot › Groups");
+});
+
+test("mention wake controls read the binding and update only the originating session", async () => {
+  const menu = await menuHost("mentions", "on");
+  expect(await menu.dispatch("/marmot")).toEqual(["binding", "mentions on"]);
+  expect(menu.select.mock.calls.at(-1)![0].title).toContain("currently on");
+  expect(menu.execute.mock.calls.at(-1)![0]).toEqual({
+    sessionID, text: "mentions on", expectedProfile: "reviewer", expectedPubkey: "12".repeat(32),
+  });
+
+  const picker = await host();
+  picker.responses.binding = JSON.stringify({ ...JSON.parse(replies.binding), mentions: false });
+  expect(await picker.dispatch("/marmot mentions")).toEqual(["binding"]);
+  expect(picker.select.mock.calls[0][0].title).toContain("currently off");
+  await picker.dispatch("/marmot binding");
+  expect(picker.alert.mock.calls[0][0].message).toContain("Wake on @mentions: Off");
+
+  for (const setting of ["off", "on"]) {
+    const shortcut = await host();
+    expect(await shortcut.dispatch(`/marmot mentions ${setting}`)).toEqual(["binding", `mentions ${setting}`]);
+    expect(shortcut.select).not.toHaveBeenCalled();
+  }
+});
+
+test("both sharing menu entries and the share shortcut open the public identity card", async () => {
+  for (const section of ["Identities", "Invitations", null]) {
+    const ui = section ? await host(section, "share") : await host();
+    expect(await ui.dispatch(section ? "/marmot" : "/marmot share")).toEqual(["binding", "share"]);
+    expect(ui.show).toHaveBeenCalledTimes(1);
+  }
+});
+
+test("reviewing a pending invitation on the share card confirms and binds to the originating session", async () => {
+  const { testRender } = await import("@opentui/solid");
+  const ui = await host();
+  ui.confirm.mockResolvedValueOnce(true);
+  await ui.dispatch("/marmot share");
+  const view = await testRender(ui.show.mock.calls[0][0], { width: 88, height: 42 });
+  try {
+    await view.waitForFrame(frame => /review/i.test(frame));
+    expect(ui.acceptAndAttach).not.toHaveBeenCalled();
+    await ui.commands.find(cmd => cmd.bind === "i")!.run();
+    expect(ui.acceptAndAttach).toHaveBeenCalledTimes(1);
+    expect(ui.acceptAndAttach.mock.calls[0][0]).toEqual({
+      sessionID, inviteId: "invite-1", expectedProfile: "reviewer", expectedPubkey: "12".repeat(32),
+    });
+    expect(ui.confirm.mock.calls[0][0].message).toContain("read and send");
+  } finally {
+    await view.dispose();
+  }
 });
 
 test("/marmot help and /marmot status display their RPC results directly", async () => {
@@ -97,18 +171,18 @@ test("/marmot help and /marmot status display their RPC results directly", async
 });
 
 test("cancelling profile entry or group selection leaves the binding untouched", async () => {
-  const profile = await host("use");
+  const profile = await menuHost("use");
   expect(await profile.dispatch("/marmot")).toEqual(["binding", "profiles"]);
-  expect(profile.select.mock.calls[1][0].options.map(({ value }) => value)).toEqual(["reviewer", "builder"]);
+  expect(profile.select.mock.calls.at(-1)![0].options.map(({ value }) => value)).toEqual(["reviewer", "builder"]);
   expect(profile.prompt).not.toHaveBeenCalled();
 
-  const groups = await host("detach");
+  const groups = await menuHost("detach");
   expect(await groups.dispatch("/marmot")).toEqual(["binding", "groups"]);
-  expect(groups.select.mock.calls[1][0].options[0].title).toContain("Review");
+  expect(groups.select.mock.calls.at(-1)![0].options[0].title).toContain("Review");
 });
 
 test("declining the visible invite preview never accepts or attaches the group", async () => {
-  const ui = await host("accept", "invite-1");
+  const ui = await menuHost("accept", "invite-1");
   expect(await ui.dispatch("/marmot")).toEqual(["binding", "invites", "preview invite-1"]);
   const [[preview]] = ui.confirm.mock.calls;
   expect(preview.message).toContain("invite-1");
@@ -117,23 +191,23 @@ test("declining the visible invite preview never accepts or attaches the group",
 
 test("every shortcut can be executed from the menu without typing a command or ID", async () => {
   for (const action of ["binding", "help", "status", "groups", "invites", "identity", "profiles"]) {
-    const ui = await host(action);
+    const ui = await menuHost(action);
     expect(await ui.dispatch("/marmot")).toEqual(["binding", action]);
     expect(ui.alert).toHaveBeenCalledTimes(1);
   }
-  const profile = await host("use", "builder");
+  const profile = await menuHost("use", "builder");
   profile.confirm.mockResolvedValueOnce(true);
   expect(await profile.dispatch("/marmot")).toEqual(["binding", "profiles", "use builder"]);
   for (const selection of ["attach cd34", "detach ab12"]) {
-    const ui = await host(selection.split(" ")[0], selection);
+    const ui = await menuHost(selection.split(" ")[0], selection);
     ui.confirm.mockResolvedValueOnce(true);
     expect(await ui.dispatch("/marmot")).toEqual(["binding", "groups", selection]);
-    expect(ui.select.mock.calls[1][0].options.some((option) => option.value === selection)).toBe(true);
+    expect(ui.select.mock.calls.at(-1)![0].options.some((option) => option.value === selection)).toBe(true);
   }
-  const preview = await host("preview", "invite-1");
+  const preview = await menuHost("preview", "invite-1");
   expect(await preview.dispatch("/marmot")).toEqual(["binding", "invites", "preview invite-1"]);
   expect(preview.confirm).not.toHaveBeenCalled();
-  const accept = await host("accept", "invite-1");
+  const accept = await menuHost("accept", "invite-1");
   accept.confirm.mockResolvedValueOnce(true);
   expect(await accept.dispatch("/marmot")).toEqual(["binding", "invites", "preview invite-1", "accept invite-1"]);
 });
@@ -165,7 +239,7 @@ test("identity mutations confirm the specific change and execute only on approva
   for (const [action, arg] of [
     ["name", "Build Operator"], ["relays", "wss://one.example wss://two.example"], ["key-package", ""], ["unuse", ""],
   ]) {
-    const ui = await host(action);
+    const ui = await menuHost(action);
     if (arg) ui.prompt.mockResolvedValueOnce(arg);
     ui.confirm.mockResolvedValueOnce(true);
     const text = `${action} ${arg}`.trim();

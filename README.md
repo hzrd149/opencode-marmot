@@ -1,17 +1,78 @@
 # opencode-marmot
 
-An OpenCode V2 plugin for agents to read and send messages in multiple Marmot groups. A named `marmots` profile owns the identity and its memberships. The operator manages access through terminal dialogs; these actions and their results stay out of the session transcript. Messages are read on demand; incoming chat does not wake the agent.
+An OpenCode V2 plugin for agents to participate in multiple Marmot groups. A named `marmots` profile owns the identity and its memberships. The operator manages access through terminal dialogs; these actions and their results stay out of the session transcript. Agents read messages on demand and wake on direct mentions by default.
+
+## Plugin settings
+
+Set defaults in the Marmot entry in your global or project `opencode.json(c)`. For example:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [{
+    "package": "opencode-marmot", // or your existing local plugin path
+    "options": {
+      "binary": "marmots",
+      "relays": ["relay.example"],
+      "mediaServers": ["https://blossom.example"],
+      "mentions": true,
+      "trustedUsers": [],
+      "readLimit": 20
+    }
+  }]
+}
+```
+
+`relays` pre-fills identity creation; an explicit relay list takes precedence. Existing identities keep their own relay configuration. `mediaServers` sets Blossom endpoints for newly created groups; a group creation request can override them or pass `[]` for none. Both lists default to empty. `mentions` defaults to `true` and applies to sessions without an explicit `/marmot mentions on|off` preference. `readLimit` defaults to 20 messages (1–100) when an agent omits `limit`.
 
 ## Connect an agent
 
 Install `marmots` from `@internet-privacy/marmots-cli` and make it available to the OpenCode service. This plugin was tested with CLI 0.9.0. A standalone binary can also be selected with the plugin's `binary` option. The CLI owns the signer, MLS state, relay connections, and local message database.
 
-1. Open `/marmot` → **Create and use a new identity**. Enter an unused local profile name (for example `reviewer`) and the relay URLs shared with the inviter. OpenCode provisions a signer, ensures a published invitation key package, and selects the identity for this session. For an existing identity, choose **Select an existing identity** instead.
-2. Under **Invitations**, list pending invitations, preview one without joining, or choose **Accept an invitation** and confirm to join.
-3. Under **Groups**, list memberships or choose **Attach a group to this session**. Pick each group the agent should access by name and ID. Joining a group alone does not attach it to the session.
-4. The agent can use `marmot_groups`, `marmot_read` (`groupId`, optional `limit`) and `marmot_send` (`groupId`, `text`). A send always has an explicit destination. Reading messages brings plaintext into the OpenCode session.
+1. Open `/marmot` → **Create identity** (under **Identities** if a profile is already selected). Enter an unused local profile name (for example `reviewer`) and the relay URLs shared with the inviter. OpenCode provisions a signer, ensures a published invitation key package, and selects the identity for this session. For an existing identity, choose **Select identity** instead.
+2. Choose **Invitations → Share identity · QR code** (or `/marmot share`). The QR and **C** (copy) share the same NIP-19 `nprofile`: your public key plus relay hints from key-package publication. Leave the card open while the inviter scans or pastes the profile. When an invitation appears, review it and choose **Accept & attach** to join the group and give this session access in one step. Closing the card stops the wait; pending invitations remain available under **Invitations**.
+3. Under **Groups**, list memberships or choose **Attach group**. Pick each group the agent should access by name and ID. Joining a group alone does not attach it to the session.
+4. The agent can use `marmot_groups`, `marmot_read` (`groupId`, optional `limit`) and `marmot_send` (`groupId`, `text`, optional `mentions`). A send always has an explicit destination. Reading messages brings plaintext into the OpenCode session.
 
 The terminal also accepts shortcuts such as `/marmot status`, `/marmot use reviewer`, and `/marmot detach <groupId>`. Use full MLS group IDs for shortcuts. Detaching removes session access without leaving the group. Switching profiles clears this session's attachments. Session bindings persist across plugin reloads; a new session starts unbound.
+
+The **Marmot** sidebar shows the selected identity and its attached groups. A check means the identity is available or the group membership is active; a cross indicates an unavailable identity or group. Status checks do not start a stopped daemon.
+
+### Create a group and invite the first member
+
+With a verified identity selected, call `marmot_group_create` with `{"name":"Review"}`. The signer becomes the admin, and the new group is attached only to the calling session. Creation uses the profile's configured relays. The optional `mediaServers` array replaces the plugin's Blossom defaults for that group; `[]` disables encrypted media.
+
+Call `marmot_group_invite` with the returned `groupId` and the recipient's `pubkey` (hex, `npub`, or `nprofile`). An `nprofile` from `/marmot share` carries relay hints. The recipient needs a discoverable, eligible key package. Sending the Welcome and the recipient accepting it are separate steps. If delivery fails, inspect `marmot_group_info` before retrying: the membership change may already have landed.
+
+Group changes act as the selected signer and affect every session using that membership. Management tools require an explicit attached `groupId`:
+
+| Tool | Backend behavior |
+| --- | --- |
+| `marmot_group_info` | Show members, admins and group metadata. |
+| `marmot_group_update` | Change the name, description, avatar URL, or message retention. Omitted fields keep their values. |
+| `marmot_group_set_relays`, `marmot_group_set_endpoints` | Replace the group's relay list or Blossom server list, respectively. Both require a nonempty replacement list. |
+| `marmot_group_history`, `marmot_group_self_update` | List retained MLS epochs, or rotate the selected member’s MLS leaf key. |
+| `marmot_group_promote`, `marmot_group_demote` | An admin changes an existing member's role by hex `pubkey`. The last admin cannot be demoted. |
+| `marmot_group_remove` | Remove a member by hex `pubkey`. Marmots 0.9.0 has no persistent ban or ban list; a removed member can be invited back. |
+| `marmot_group_leave` | Publish a self-removal proposal, then purge local group data after relay acknowledgement. An admin must be demoted first. A successful leave clears the calling session's attachment. |
+| `marmot_group_enable_disbanding` | Enable disbanding on a legacy group as admin if all members support it. |
+| `marmot_group_disband`, `marmot_group_disband_status` | Request permanent disbanding as admin with `confirm: true`. A pending or acknowledged request is not final; use the status tool to check for `disbanded`. |
+
+### Send and receive encrypted files
+
+For an attached group with Blossom configured, call `marmot_media_send` with `groupId`, a `files` array of project paths, and an optional `caption`. To receive a file, call `marmot_media_list` with the `groupId`, then pass the desired `messageId`, attachment `index`, and project `output` path to `marmot_media_download`. The index defaults to 0. The output directory must already exist; downloads verify the decrypted file and never overwrite an existing destination.
+
+### Send and receive @mentions
+
+Use `marmot_reply` (`text`), `marmot_react` (`reaction`), or `marmot_reactions` to target a retained chat by `groupId` and `messageId`. These tools require both a CLI and a running profile daemon with targeted-message support. When wake-ups are enabled, a reply to your message can wake the session without an explicit mention. The parent preview is quoted context; only the reply’s sender determines its trust.
+
+`trustedUsers` is a list of `npub` public keys. It is empty by default. In **Session → Trusted users** (or `/marmot trusted`) you can review and replace the list for the selected identity in this session. Enter `none` to trust nobody or `default` to follow the plugin settings again. The override survives reloads and clears when you switch identities. Only a mention from a listed, authenticated sender is delivered as a user request; normal session permissions still apply. Admin roles, names, NIP-05 addresses, and keys quoted in message text do not grant trust.
+
+Mention wake-ups are on by default, including for existing sessions with a verified identity and attached groups. A new message mentioning that identity in an attached group can wake the session. Use `/marmot mentions off` to mute wake-ups without detaching, and `/marmot mentions on` to resume. The same control is under **Session → Wake on @mentions**; `/marmot binding` shows the current setting.
+
+To mention someone, pass `mentions` to `marmot_send`: an array of `npub`, `nprofile`, or 64-character hexadecimal public keys. [NIP-27](https://github.com/nostr-protocol/nips/blob/master/27.md) identifies people in message text with `nostr:` references such as `nostr:npub1…`. A plain `@displayname` does not identify a key. A mention still goes to the whole group selected by `groupId`; sending one does not require enabling inbound wakes.
+
+Each wake-up includes the message text, group and message IDs, sender, timestamps, and attachment summaries directly in the session prompt. Reading the mention does not require a separate `marmot_read` call.
 
 ### Manage identities
 
