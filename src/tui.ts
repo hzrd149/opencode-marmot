@@ -198,6 +198,9 @@ async function manage(ctx: Context, input: string, signal: AbortSignal, refreshS
         placeholder: profile,
       });
       if (confirmation === profile) await show("delete", profile);
+      else if (confirmation !== undefined) await dialog.alert({
+        title: "Identity not deleted", message: `The name did not match ${profile}. Its group attachments are unchanged.`,
+      });
       return;
     }
     case "name": {

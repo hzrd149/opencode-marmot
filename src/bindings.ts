@@ -80,7 +80,7 @@ export class Bindings {
     });
   }
 
-  clearIdentity(sessionId: string, profile: string, pubkey: string) {
+  clearIdentity(sessionId: string, profile: string, pubkey: string | undefined) {
     return this.update(sessionId, current => current.profile === profile &&
       (!current.pubkey || current.pubkey === pubkey) ? { profile: null, groups: [] } : current);
   }

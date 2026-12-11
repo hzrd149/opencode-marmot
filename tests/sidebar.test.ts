@@ -39,24 +39,24 @@ test("session sidebar refreshes, discards stale responses, and aborts on disposa
         expect(options.location).toEqual({ directory: `/${id}` });
         calls.push({ id, signal: options.signal });
         if (calls.length === 2) return pending.promise;
-        if (id === "two") throw new Error("private debug details");
-        return ready;
+        if (id === "two") return { profile: null, identity: "unbound", groupsKnown: true, groups: [] };
+        return { ...ready, groups: [{ name: "Review group", active: true }] };
       } };
     } },
   } as unknown as Context;
   registerSidebar(ctx, revision);
   const view = await testRender(slot, { width: 45, height: 8 });
   try {
-    await view.waitForFrame(frame => frame.includes("✓ Reviewer"));
+    await view.waitForFrame(frame => frame.includes("Review group"));
     refresh(1);
     await view.waitForFrame(frame => frame.includes("Checking status"));
     select("two");
-    await view.waitForFrame(frame => frame.includes("✗ Status unavailable"));
+    await view.waitForFrame(frame => frame.includes("No identity selected"));
     pending.resolve(ready);
     await pending.promise;
     expect(calls.map(call => call.id)).toEqual(["one", "one", "two"]);
     expect(calls[1].signal.aborted).toBe(true);
-    expect(view.captureCharFrame()).not.toMatch(/Reviewer|private debug/);
+    expect(view.captureCharFrame()).not.toMatch(/Reviewer|Attached groups|Review group/);
   } finally {
     await view.dispose();
   }

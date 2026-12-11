@@ -286,12 +286,18 @@ exec env -i ${assignments.join(" ")} ${quote(binary)} "$@"
     expect(host.prompts).toHaveLength(targeted ? 2 : 1);
     await expect(host.command("delete")).rejects.toThrow(/confirm/i);
     await expect(host.command("delete", { expectedProfile: "agent", expectedPubkey: peerPubkey })).rejects.toThrow(/changed/i);
-    storage.set("binding:other-session", selected);
+    await host.command(`attach ${second.groupId}`);
+    storage.set("binding:other-session", { ...selected, groups: [first.groupId] });
     await host.command("delete", { expectedProfile: "agent", expectedPubkey: pubkey });
     expect(await lstat(join(home, "profiles", "agent"), { throwIfNoEntry: false })).toBeUndefined();
     expect(JSON.parse(await host.command("profiles"))).toEqual(["peer"]);
     expect(JSON.parse(await host.command("binding"))).toEqual(unbound);
     expect(storage.get("binding:other-session")).toEqual(unbound);
+    expect(await host.sidebar()).toEqual({ profile: null, identity: "unbound", groupsKnown: true, groups: [] });
+    // Simulate reopening a session whose binding was outside the deleting storage scope.
+    storage.set(`binding:${sessionID}`, { ...selected, groups: [first.groupId] });
+    expect(await host.sidebar()).toEqual({ profile: null, identity: "unbound", groupsKnown: true, groups: [] });
+    expect(JSON.parse(await host.command("binding"))).toEqual(unbound);
   } finally {
     try {
       await host?.cleanup?.();

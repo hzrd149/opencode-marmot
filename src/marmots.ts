@@ -218,6 +218,12 @@ export class Marmots {
     return names.sort();
   }
 
+  async profileDirectoryMissing() {
+    const { running, directory } = await this.namedProfileLocation();
+    return !running && basename(dirname(directory)) === "profiles" &&
+      !await lstat(directory, { throwIfNoEntry: false });
+  }
+
   async deleteProfile(pubkey: string, disconnect: () => Promise<void>) {
     const { directory } = await this.namedProfileLocation();
     if (basename(dirname(directory)) !== "profiles") throw new Error("Expected a named Marmot profile directory.");

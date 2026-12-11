@@ -65,6 +65,21 @@ export default Plugin.define({
       return client;
     }
 
+    async function clearSessionIdentity(sessionID: string, profile: string, pubkey: string | undefined) {
+      const binding = await bindings.clearIdentity(sessionID, profile, pubkey);
+      await watcher.reconcile(sessionID);
+      if (pubkey) {
+        const prefix = `mention:${JSON.stringify([sessionID, profile, pubkey]).slice(0, -1)},`;
+        let after: string | undefined;
+        do {
+          const page = await ctx.storage.scan({ prefix, after, limit: 100 });
+          for (const { key } of page.entries) await ctx.storage.remove(key);
+          after = page.next;
+        } while (after);
+      }
+      return binding;
+    }
+
     async function command(sessionID: string, text: string, signal: AbortSignal) {
       const [action, ...args] = text.trim().split(/\s+/);
       const [arg] = args;
@@ -192,19 +207,34 @@ export default Plugin.define({
         // A passive sidebar must never start a daemon or block a send behind its status checks.
         const client = new Marmots(profile, executable, signal, false);
         let identity: SidebarStatus["identity"] = "unavailable";
+        const unbound: SidebarStatus = { profile: null, identity: "unbound", groupsKnown: true, groups: [] };
+        const recoverMissing = async () => {
+          // A stopped daemon is not deletion. Repair only a confirmed missing profile directory.
+          if (await client.profileDirectoryMissing().catch(() => false))
+            return !(await clearSessionIdentity(sessionID, profile, pubkey)).profile;
+          return false;
+        };
         try {
+          if (!pubkey && await recoverMissing()) return unbound;
           if (pubkey && (await client.signer()).pubkey.toLowerCase() === pubkey) identity = "ready";
           if (!groups.length || identity !== "ready") return { profile, identity, groupsKnown: !groups.length, groups: [] };
           const memberships = new Map((await client.groups(groups)).map(group => [group.groupId, group]));
+          const latest = await bindings.get(sessionID);
+          if (!latest.profile) return unbound;
+          if (latest.profile !== profile || latest.pubkey !== pubkey)
+            return { profile: latest.profile, identity: "unavailable", groupsKnown: false, groups: [] };
           return {
             profile, identity, groupsKnown: true,
-            groups: groups.map(id => {
+            groups: latest.groups.map(id => {
               const group = memberships.get(id);
               return { name: group?.name ?? null, active: group?.status === "active" };
             }),
           };
         } catch {
           signal.throwIfAborted();
+          // Profiles are shared across locations. This session may have been offline
+          // when another location deleted its identity. A stopped daemon alone is not deletion.
+          if (await recoverMissing()) return unbound;
           return { profile, identity, groupsKnown: !groups.length, groups: [] };
         }
       },
@@ -227,6 +257,8 @@ export default Plugin.define({
             if (!expectedProfile || !expectedPubkey) throw new Error("Confirm the selected identity in /marmot delete.");
             const client = new Marmots(expectedProfile, executable, signal);
             await client.deleteProfile(expectedPubkey, async () => {
+              // Clear the originating session directly, even if the scan only sees other sessions.
+              await clearSessionIdentity(sessionID, expectedProfile, expectedPubkey);
               let after: string | undefined;
               do {
                 const page = await ctx.storage.scan({ prefix: "binding:", after, limit: 100 });

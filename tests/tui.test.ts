@@ -101,6 +101,7 @@ test("identity deletion requires the exact profile name and pins the confirmed s
   const wrong = await host();
   wrong.prompt.mockResolvedValue("builder");
   expect(await wrong.dispatch("/marmot delete")).toEqual(["binding"]);
+  expect(wrong.alert.mock.calls[0][0].title).toBe("Identity not deleted");
   const confirmed = await host();
   confirmed.prompt.mockResolvedValue("reviewer");
   expect(await confirmed.dispatch("/marmot delete")).toEqual(["binding", "delete"]);
