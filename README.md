@@ -2,15 +2,30 @@
 
 An OpenCode V2 plugin for agents to participate in multiple Marmot groups. A named `marmots` profile owns the identity and its memberships. The operator manages access through terminal dialogs; these actions and their results stay out of the session transcript. Agents read messages on demand and wake on direct mentions by default.
 
+## Install from npm
+
+The OpenCode plugin package is [`opencode-marmot` on npm](https://www.npmjs.com/package/opencode-marmot). The `marmots` executable is a separate prerequisite: install [`@internet-privacy/marmots-cli`](https://www.npmjs.com/package/@internet-privacy/marmots-cli) and make `marmots` available on the OpenCode service’s `PATH`, or set the `binary` option below.
+
+For the v0.1.0 release, check that `npm view opencode-marmot@0.1.0 version` returns `0.1.0`, then add the package to `plugins` in your global or project `opencode.json(c)`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-marmot@0.1.0"]
+}
+```
+
+OpenCode loads the server and terminal UI from that entry. Open `/marmot` to connect an identity.
+
 ## Plugin settings
 
-Set defaults in the Marmot entry in your global or project `opencode.json(c)`. For example:
+To customize defaults, replace the string entry above with an object:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [{
-    "package": "opencode-marmot", // or your existing local plugin path
+    "package": "opencode-marmot@0.1.0",
     "options": {
       "binary": "marmots",
       "relays": ["relay.example"],
@@ -27,7 +42,7 @@ Set defaults in the Marmot entry in your global or project `opencode.json(c)`. F
 
 ## Connect an agent
 
-Install `marmots` from `@internet-privacy/marmots-cli` and make it available to the OpenCode service. The standard Marmots 0.10 release will include targeted replies, reactions, and reply wake-ups. If upgrading from an earlier build, restart the profile daemon with `marmots --profile <name> daemon restart` so it uses the updated CLI’s capabilities. A standalone binary can also be selected with the plugin's `binary` option. The CLI owns the signer, MLS state, relay connections, and local message database.
+The `marmots` CLI owns the signer, MLS state, relay connections, and local message database. The standard Marmots 0.10 release will include targeted replies, reactions, and reply wake-ups. If upgrading from an earlier build, restart the profile daemon with `marmots --profile <name> daemon restart` so it uses the updated CLI’s capabilities.
 
 1. Open `/marmot` → **Create identity** (under **Identities** if a profile is already selected). Enter an unused local profile name (for example `reviewer`) and the relay URLs shared with the inviter. OpenCode provisions a signer, ensures a published invitation key package, and selects the identity for this session. For an existing identity, choose **Select identity** instead.
 2. Choose **Invitations → Share identity · QR code** (or `/marmot share`). The QR and **C** (copy) share the same NIP-19 `nprofile`: your public key plus relay hints from key-package publication. Leave the card open while the inviter scans or pastes the profile. When an invitation appears, review it and choose **Accept & attach** to join the group and give this session access in one step. Closing the card stops the wait; pending invitations remain available under **Invitations**.
