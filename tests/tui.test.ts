@@ -235,7 +235,7 @@ test("unbound sessions can list, create, or select profiles", async () => {
   ui.confirm.mockResolvedValueOnce(true);
   expect(await ui.dispatch("/marmot")).toEqual(["binding", "create builder wss://one.example wss://two.example"]);
   const enabled = ui.select.mock.calls[0][0].options.filter(({ disabled }) => !disabled);
-  expect(enabled.map(({ value }) => value).sort()).toEqual(["binding", "create", "help", "profiles", "use"]);
+  expect(enabled.map(({ value }) => value).sort()).toEqual(["binding", "control", "create", "help", "profiles", "use"]);
   expect(ui.execute.mock.calls.at(-1)?.[0].expectedProfile).toBe(null);
 
   const existing = await host("builder");
@@ -276,4 +276,46 @@ test("cancelling create at either prompt or confirmation leaves the profile unto
     expect(await ui.dispatch("/marmot create")).toEqual(["binding"]);
     expect(ui.confirm).toHaveBeenCalledTimes(entries.length === 2 ? 1 : 0);
   }
+});
+
+test("phone control resolves the owner, confirms the key and plan, and reports the result", async () => {
+  const { asNpub } = await import("../src/mentions.ts");
+  const owner = "ab".repeat(32);
+  const npub = asNpub(owner);
+  const ui = await host();
+  ui.responses[`control ${npub}`] = `Invited: ${npub}\nTrusted: ${npub}`;
+  ui.confirm.mockResolvedValueOnce(true);
+  const original = globalThis.fetch;
+  const fetcher = mock(async (_url: string) => Response.json({ names: { alice: owner } }));
+  globalThis.fetch = fetcher as unknown as typeof fetch;
+  try {
+    expect(await ui.dispatch("/marmot control alice@example.com")).toEqual(["binding", `control ${npub}`]);
+  } finally {
+    globalThis.fetch = original;
+  }
+  expect(fetcher.mock.calls[0][0]).toBe("https://example.com/.well-known/nostr.json?name=alice");
+  const message = ui.confirm.mock.calls[0][0].message;
+  expect(message).toContain(`alice@example.com resolves to:\n${npub}`);
+  expect(message).toContain("temporary identity opencode-marmot");
+  expect(message).toContain("“OpenCode ses_marmot”");
+  expect(message).toContain("This replaces reviewer");
+  expect(ui.execute.mock.calls.at(-1)![0]).toMatchObject({ expectedProfile: "reviewer", expectedPubkey: "12".repeat(32) });
+  expect(ui.alert.mock.calls[0][0]).toEqual({
+    title: "Phone control ready", message: `Invited: ${npub} (alice@example.com)\nTrusted: ${npub}`,
+  });
+
+  const declined = await host();
+  expect(await declined.dispatch(`/marmot control ${npub} wss://relay.example`)).toEqual(["binding"]);
+  expect(declined.confirm.mock.calls[0][0].message).toContain("on wss://relay.example");
+
+  const menu = await host("control");
+  menu.responses.binding = JSON.stringify({ profile: null, groups: [] });
+  menu.prompt.mockResolvedValueOnce(npub);
+  menu.confirm.mockResolvedValueOnce(true);
+  menu.execute.mockImplementationOnce(async () => menu.responses.binding)
+    .mockImplementationOnce(async () => { throw new Error("/marmot control stopped while inviting"); });
+  expect(await menu.dispatch("/marmot")).toEqual(["binding", `control ${npub}`]);
+  expect(menu.confirm.mock.calls[0][0].message).not.toContain("This replaces");
+  expect(menu.execute.mock.calls.at(-1)![0].expectedProfile).toBe(null);
+  expect(menu.alert.mock.calls[0][0]).toEqual({ title: "Phone control incomplete", message: "/marmot control stopped while inviting" });
 });

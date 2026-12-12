@@ -5,12 +5,13 @@ import type { Group, Invite, InvitePreview } from "./marmots.ts";
 import { operatorDialog } from "./display.ts";
 import { MarmotOperator } from "./operator-rpc.ts";
 import { commands } from "./commands.ts";
+import { controlProfile, resolveOwner } from "./control.ts";
 import { showShareDialog } from "./share-dialog.tsx";
 import { createSignal } from "solid-js";
 import { registerSidebar } from "./sidebar.tsx";
 
-const mutations = new Set(["use", "unuse", "create", "delete", "name", "relays", "key-package", "attach", "detach", "accept", "mentions", "trusted"]);
-const unboundActions = new Set(["use", "create", "profiles", "binding", "help"]);
+const mutations = new Set(["use", "unuse", "create", "delete", "name", "relays", "key-package", "attach", "detach", "accept", "mentions", "trusted", "control"]);
+const unboundActions = new Set(["control", "use", "create", "profiles", "binding", "help"]);
 
 async function manage(ctx: Context, input: string, signal: AbortSignal, refreshSidebar: () => void) {
   const route = ctx.ui.router.current();
@@ -149,6 +150,42 @@ async function manage(ctx: Context, input: string, signal: AbortSignal, refreshS
       if (!setting) return;
       if (setting !== "on" && setting !== "off") throw new Error("Use /marmot mentions on or /marmot mentions off.");
       return show(`mentions ${setting}`, profile);
+    }
+    case "control": {
+      const value = args[0] ?? await ask("Control this session from your phone", "Your npub1… or name@example.com");
+      if (!value) return;
+      const owner = await resolveOwner(value, fetch, signal);
+      checkSession();
+      const relays = args.slice(1).join(" ");
+      const name = controlProfile(sessionID);
+      const title = ctx.data.session.get(sessionID)?.title?.trim() || `OpenCode ${sessionID}`;
+      const confirmed = await dialog.confirm({
+        title: "Control this session from your phone?",
+        message: [
+          owner.nip05 ? `${owner.nip05} resolves to:` : "Owner:",
+          owner.npub,
+          "Check that this is the key of your phone's Marmot app.",
+          "",
+          `1. Create a temporary identity ${name} for this session${relays ? ` on ${relays}` : ""} (reused if it exists).`,
+          `2. Create the group “${title}”, attach it, and invite this key.`,
+          "3. Trust this key: its @mentions will be treated as your instructions in this session.",
+          profile && profile !== name ? `\nThis replaces ${profile} in this session and clears its group attachments.` : "",
+        ].filter(line => line !== "").join("\n"),
+        label: { confirm: "Connect", cancel: "Cancel" },
+      });
+      if (!confirmed) return;
+      let result: string;
+      try {
+        result = await execute(`control ${owner.npub}${relays ? ` ${relays}` : ""}`, profile);
+      } catch (error) {
+        refreshSidebar();
+        checkSession();
+        await dialog.alert({ title: "Phone control incomplete", message: error instanceof Error ? error.message : String(error) });
+        return;
+      }
+      refreshSidebar();
+      await dialog.alert({ title: "Phone control ready", message: owner.nip05 ? result.replace(owner.npub, `${owner.npub} (${owner.nip05})`) : result });
+      return;
     }
     case "share":
       if (args.length) throw new Error("Use /marmot share to show this session’s identity.");

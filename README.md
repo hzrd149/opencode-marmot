@@ -42,6 +42,25 @@ To customize defaults, replace the string entry above with an object:
 
 `relays` pre-fills identity creation; an explicit relay list takes precedence. Existing identities keep their own relay configuration. `mediaServers` sets Blossom endpoints for newly created groups; a group creation request can override them or pass `[]` for none. Both lists default to empty. `mentions` defaults to `true` and applies to sessions without an explicit `/marmot mentions on|off` preference. `readLimit` defaults to 20 messages (1–100) when an agent omits `limit`.
 
+## Control a session from your phone
+
+To drive one session from the Marmot app on your phone, paste one command with your phone identity's `npub` or NIP-05 address:
+
+```
+/marmot control npub1…
+/marmot control alice@example.com
+```
+
+The command is also under **Session → Control from phone**. A NIP-05 address is resolved from `https://<domain>/.well-known/nostr.json?name=<name>` (redirects refused), and the confirmation dialog shows the resulting `npub` so you can check it is your phone's key before anything is created. After you choose **Connect**, OpenCode:
+
+1. creates a temporary identity named `opencode-<session id>` on the plugin's default `relays` (or the relays after the owner: `/marmot control <npub> <relay-url…>`) and selects it for this session, replacing any identity it had selected;
+2. creates a group named after the session title on that identity's relays, attaches it, and invites the owner — the owner needs a published key package, as for any invitation;
+3. adds the owner to this session's **Trusted users**, so their @mentions in attached groups are delivered as your instructions.
+
+The result lists the identity, the group and its MLS ID, the invitation's relays, the trusted key, and whether @mention wake-ups are on. Accept the invitation on your phone and mention the agent to start.
+
+Running the command again in the same session reuses the identity, group and invitation instead of creating new ones; a different owner is refused. If a step fails, the error lists what was completed and the owner is not trusted. Rerun the same command to resume: it checks group membership before inviting again, because an invitation whose Welcome failed may still have added the member. The identity is not removed automatically. When you are done, run `/marmot delete` and type the profile name to remove it.
+
 ## Connect an agent
 
 The `marmots` CLI owns the signer, MLS state, relay connections, and local message database. The standard Marmots 0.10 release will include targeted replies, reactions, and reply wake-ups. If upgrading from an earlier build, restart the profile daemon with `marmots --profile <name> daemon restart` so it uses the updated CLI’s capabilities.
@@ -105,6 +124,7 @@ All of these operator actions are also in the `/marmot` menu:
 | `/marmot relays <relay-url> [relay-url…]` | Replace the selected identity's relay list. |
 | `/marmot key-package` | Ensure there is an invitation key package. |
 | `/marmot status` | Inspect the public key, configured relays, key packages, and session attachments. |
+| `/marmot control <npub\|nip05> [relay-url…]` | Create a temporary identity and group for this session, invite and trust the owner. See [Control a session from your phone](#control-a-session-from-your-phone). |
 
 Public profile and relay settings belong to the identity and are shared by sessions that select it. Disconnecting a session clears its attachments and keeps the identity, keys, and group memberships.
 
@@ -123,6 +143,7 @@ MARMOT_ACCEPTANCE=1 MARMOTS_BINARY=/path/to/marmots bun test tests/two-groups.te
 ```
 
 The test starts a loopback relay and two temporary profiles. It exercises the operator RPC and agent tools, including reload and detach, without using your identity or relays.
+`tests/phone-control.test.ts` runs `/marmot control` against a disposable "phone" profile the same way.
 
 To load the plugin in this project, use this git-ignored `opencode.json`:
 

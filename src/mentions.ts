@@ -16,7 +16,7 @@ export function trustedNpubs(values: unknown): string[] {
   }))];
 }
 
-function identityKey(value: string): string | undefined {
+export function identityKey(value: string): string | undefined {
   if (hexKey.test(value)) return value.toLowerCase();
   if (!/^(?:npub|nprofile)1/i.test(value) || value.length > referenceLimit) return;
   const decoded = bech32.decodeUnsafe(value, referenceLimit);

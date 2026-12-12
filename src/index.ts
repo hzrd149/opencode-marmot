@@ -1,7 +1,8 @@
 import { Plugin } from "@opencode/plugin";
 import { Bindings } from "./bindings.ts";
 import { resolveExecutable } from "./executable.ts";
-import { addGroupTools } from "./group-tools.ts";
+import { addGroupTools, GroupClient } from "./group-tools.ts";
+import { control, controlSummary, ownerKey } from "./control.ts";
 import { addMediaTools, MediaClient } from "./media-tools.ts";
 import { parseSettings } from "./settings.ts";
 import { Marmots } from "./marmots.ts";
@@ -85,7 +86,7 @@ export default Plugin.define({
       if (!definition || ("argument" in definition) !== Boolean(arg)) throw new Error(help);
       if (action === "create" && args.length < 2 && !settings.relays.length)
         throw new Error("Configure default relays or use /marmot create <profile> <relay-url...>.");
-      if (args.length > 1 && !["create", "relays", "name", "trusted"].includes(action)) throw new Error(help);
+      if (args.length > 1 && !["create", "relays", "name", "trusted", "control"].includes(action)) throw new Error(help);
       if (!action || action === "help") return help;
       if (action === "binding") return format(await bindings.get(sessionID));
       if (action === "profiles") {
@@ -105,6 +106,23 @@ export default Plugin.define({
         }
         await watcher.reconcile(sessionID);
         return `Using Marmot profile ${arg}. Public key: ${identity.pubkey}.`;
+      }
+      if (action === "control") {
+        const owner = ownerKey(arg);
+        if (!owner) throw new Error("Expected an npub. /marmot control resolves NIP-05 addresses and shows the key before trusting it.");
+        const session = await ctx.session.get({ sessionID: sessionID as Parameters<typeof ctx.session.get>[0]["sessionID"] }, { signal });
+        const title = session.title?.trim() || `OpenCode ${sessionID}`;
+        const result = await control({
+          sessionID, title, owner: owner.pubkey,
+          relays: args.length > 1 ? args.slice(1) : settings.relays,
+          mediaServers: settings.mediaServers,
+          client: profile => new GroupClient(profile, executable, signal),
+          profiles: () => new Marmots("default", executable, signal).profiles(),
+          bindings,
+          storage: ctx.storage,
+          reconcile: () => watcher.reconcile(sessionID),
+        });
+        return controlSummary(result);
       }
       if (action === "unuse") {
         await bindings.setProfile(sessionID, null);

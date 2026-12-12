@@ -356,3 +356,18 @@ test("same-name signer replacement and legacy bindings require explicit reselect
     await rm(directory, { recursive: true, force: true });
   }
 }, 20_000);
+
+test("phone control accepts only a resolved npub from the operator", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "marmot-control-"));
+  let host: Awaited<ReturnType<typeof load>> | undefined;
+  try {
+    const binary = await installFake(directory);
+    host = await load(binary, directory, new Map());
+    await expect(host.command("ses_control", "control alice@example.com")).rejects.toThrow(/Expected an npub/);
+    await expect(host.command("ses_control", "control")).rejects.toThrow(/\/marmot control <npub\|nip05>/);
+    await expect(readFile(join(directory, "calls"), "utf8")).rejects.toThrow();
+  } finally {
+    await host?.cleanup?.();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
