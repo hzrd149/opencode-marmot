@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
+import { external, type Executable } from "./executable.ts";
 import { withMentions } from "./mentions.ts";
 
 export interface KeyPackage {
@@ -135,13 +136,16 @@ function deliveryUnknown(detail: string) {
 }
 
 export class Marmots {
+  readonly executable: Executable;
+
   constructor(
     readonly profile: string,
-    private readonly executable = "marmots",
+    executable: string | Executable = "marmots",
     private readonly signal?: AbortSignal,
     private readonly autostart = true,
   ) {
     if (!profileName.test(profile)) throw new Error("Invalid profile name");
+    this.executable = typeof executable === "string" ? external(executable) : executable;
   }
 
   protected async run<T>(args: string[], input?: string): Promise<T> {
@@ -151,8 +155,10 @@ export class Marmots {
     const command = `marmots ${args.slice(0, 2).join(" ")}`;
     return new Promise<T>((resolve, reject) => {
       const globals = this.autostart ? [] : ["--no-autostart"];
-      const child = execFile(this.executable, [...globals, "--profile", this.profile, "--json", ...args], {
+      const { command: file, args: prefix, env } = this.executable;
+      const child = execFile(file, [...prefix, ...globals, "--profile", this.profile, "--json", ...args], {
         signal, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, encoding: "utf8",
+        env: env && { ...process.env, ...env },
       }, (error, stdout, stderr) => {
         const dispatchedSend = input !== undefined && !!child.pid;
         if (signal.aborted) {

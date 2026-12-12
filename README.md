@@ -4,7 +4,7 @@ An OpenCode V2 plugin for agents to participate in multiple Marmot groups. A nam
 
 ## Install from npm
 
-The OpenCode plugin package is [`opencode-marmot` on npm](https://www.npmjs.com/package/opencode-marmot). The `marmots` executable is a separate prerequisite: install [`@internet-privacy/marmots-cli`](https://www.npmjs.com/package/@internet-privacy/marmots-cli) and make `marmots` available on the OpenCode service’s `PATH`, or set the `binary` option below.
+The OpenCode plugin package is [`opencode-marmot` on npm](https://www.npmjs.com/package/opencode-marmot). It depends on [`@internet-privacy/marmots-cli`](https://www.npmjs.com/package/@internet-privacy/marmots-cli) and runs that bundled `marmots` CLI with OpenCode's own Bun runtime, so no separate install, `PATH` entry, or manually started daemon is needed. The CLI starts each profile's daemon on first use, as it does when run directly. Identities live in the standard `marmots` profile directory (`$MARMOTS_HOME`), shared with any `marmots` CLI you also install.
 
 Add the package to `plugins` in your global or project `opencode.json(c)`:
 
@@ -27,7 +27,7 @@ To customize defaults, replace the string entry above with an object:
   "plugins": [{
     "package": "opencode-marmot@0.1.1",
     "options": {
-      "binary": "marmots",
+      "binary": "bundled",
       "relays": ["relay.example"],
       "mediaServers": ["https://blossom.example"],
       "mentions": true,
@@ -37,6 +37,8 @@ To customize defaults, replace the string entry above with an object:
   }]
 }
 ```
+
+`binary` selects the `marmots` CLI. It defaults to `bundled`, the CLI installed with the plugin. Set it to an executable name on `PATH` (such as `marmots`) or a path, resolved against the project directory, to use a separately installed CLI. Without a `binary` option, the `MARMOTS_BINARY` environment variable takes the same values. If the bundled CLI is missing, the default falls back to `marmots` on `PATH`. A profile daemon already started by a different CLI build keeps serving requests with a stale-build warning. To switch builds, restart it with `marmots --profile <name> daemon restart`, or `npx @internet-privacy/marmots-cli --profile <name> daemon restart` without a separate install.
 
 `relays` pre-fills identity creation; an explicit relay list takes precedence. Existing identities keep their own relay configuration. `mediaServers` sets Blossom endpoints for newly created groups; a group creation request can override them or pass `[]` for none. Both lists default to empty. `mentions` defaults to `true` and applies to sessions without an explicit `/marmot mentions on|off` preference. `readLimit` defaults to 20 messages (1–100) when an agent omits `limit`.
 

@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin";
-import { resolve } from "node:path";
 import { Bindings } from "./bindings.ts";
+import { resolveExecutable } from "./executable.ts";
 import { addGroupTools } from "./group-tools.ts";
 import { addMediaTools, MediaClient } from "./media-tools.ts";
 import { parseSettings } from "./settings.ts";
@@ -20,9 +20,7 @@ function format(value: unknown) {
 export default Plugin.define({
   id: "opencode-marmot",
   async setup(ctx) {
-    const binary = ctx.options.binary ?? "marmots";
-    if (typeof binary !== "string" || !binary.trim()) throw new Error("binary must be an executable name or path.");
-    const executable = binary.includes("/") ? resolve(ctx.location.directory, binary) : binary;
+    const executable = resolveExecutable(ctx.options.binary, ctx.location.directory);
     const settings = parseSettings(ctx.options);
     const bindings = new Bindings(ctx.storage, settings.mentions, settings.trustedUsers);
     const watcher = new MentionWatcher(ctx, executable, bindings);

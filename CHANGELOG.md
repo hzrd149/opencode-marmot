@@ -1,3 +1,7 @@
+# Unreleased
+
+- Bundle the `marmots` CLI: the plugin depends on `@internet-privacy/marmots-cli` and runs it with OpenCode's Bun runtime, so `/marmot` works without installing `marmots` or starting its daemon. The default changes from `marmots` on `PATH` to `bundled`. To keep a separately installed CLI, set the `binary` option or `MARMOTS_BINARY` to `marmots` or its path.
+
 # 0.1.1
 
 - Delete the selected local identity from **Identities → Delete selected identity** or `/marmot delete`. Type the profile name to confirm removal of its signer, local messages, group state, and cached media.

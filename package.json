@@ -14,6 +14,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@internet-privacy/marmots-cli": "^0.10.0",
     "@opencode/plugin": "2.4.3",
     "@scure/base": "^2.5.1",
     "uqr": "^0.1.3"

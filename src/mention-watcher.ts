@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Binding, Bindings } from "./bindings.ts";
+import type { Executable } from "./executable.ts";
 import { Marmots } from "./marmots.ts";
 import { asNpub, mentionsPubkey } from "./mentions.ts";
 
@@ -28,7 +29,7 @@ export class MentionWatcher {
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   private closed = false;
 
-  constructor(private readonly ctx: Plugin.Context, private readonly executable: string, private readonly bindings: Bindings) {}
+  constructor(private readonly ctx: Plugin.Context, private readonly executable: string | Executable, private readonly bindings: Bindings) {}
 
   async restore() {
     try {
@@ -159,7 +160,10 @@ export class MentionWatcher {
     const args = ["--profile", scope.profile, "--json", "watch", scope.groupId, "--timeout", "1m"];
     if (position !== undefined) args.push("--after", position);
     signal.throwIfAborted();
-    const child = spawn(this.executable, args, { signal, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] });
+    const { command, args: prefix, env } = client.executable;
+    const child = spawn(command, [...prefix, ...args], {
+      signal, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"], env: env && { ...process.env, ...env },
+    });
     // Both spawn failure and abort can emit 'error' before close.
     child.on("error", () => {});
     const closed = new Promise<number | null>(resolve => child.once("close", resolve));
