@@ -1,4 +1,4 @@
-# Unreleased
+# 0.2.0
 
 - Connect a session to your phone in one step with `/marmot control <npub|nip05>` (**Session → Control from phone**): create a temporary per-session identity and a group named after the session, invite the owner, and trust them. NIP-05 addresses are resolved and shown as an `npub` for confirmation. Reruns resume or reuse earlier steps, and a partial failure reports what exists without trusting the owner.
 - Bundle the `marmots` CLI: the plugin depends on `@internet-privacy/marmots-cli` and runs it with OpenCode's Bun runtime, so `/marmot` works without installing `marmots` or starting its daemon. The default changes from `marmots` on `PATH` to `bundled`. To keep a separately installed CLI, set the `binary` option or `MARMOTS_BINARY` to `marmots` or its path.

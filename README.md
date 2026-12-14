@@ -11,7 +11,7 @@ Add the package to `plugins` in your global or project `opencode.json(c)`:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-marmot@0.1.1"]
+  "plugins": ["opencode-marmot@0.2.0"]
 }
 ```
 
@@ -25,7 +25,7 @@ To customize defaults, replace the string entry above with an object:
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [{
-    "package": "opencode-marmot@0.1.1",
+    "package": "opencode-marmot@0.2.0",
     "options": {
       "binary": "bundled",
       "relays": ["relay.example"],
